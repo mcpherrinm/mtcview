@@ -12,7 +12,7 @@
 // relative to the page, so "ca ." works when served from a CA's prefix.
 import { unb64 } from './bytes.js';
 import { caKey, parseCert } from './mtcert.js';
-import { fetchCheckpoint, get, keyId, mirrorPath, parseLogList, parseVkey } from './tlog.js';
+import { fetchCheckpoint, get, keyId, logNumber, mirrorPath, parseLogList, parseVkey } from './tlog.js';
 
 export function parseConfig(text, base) {
   const cfg = { loglists: [], cacerts: [], cosigners: [], sources: [], inline: '', home: '', errors: [] };
@@ -90,11 +90,33 @@ async function discover(cfg, known, errors) {
   return found.flat();
 }
 
-// Starts loading. `keys` and `logs` are promises; `errors` fills as they run.
+// The configured logs that serve `origin`. Unlike discover, this fetches at
+// most one checkpoint per source.
+async function locate(cfg, origin) {
+  const n = logNumber(origin);
+  const found = await Promise.all(cfg.sources.map(async ({ kind, url }) => {
+    if (kind === 'ca' && n == null) return null;
+    const u = kind === 'log' ? url : kind === 'ca' ? `${url}/${n}` : `${url}/${await mirrorPath(origin)}`;
+    try {
+      const checkpoint = await fetchCheckpoint(u);
+      return checkpoint.origin === origin ? { url: u, via: kind, checkpoint } : null;
+    } catch {
+      return null;
+    }
+  }));
+  return found.filter(Boolean);
+}
+
+// Starts loading keys. `keys` is a promise; `logs` is a promise that starts
+// discovery when first read; `errors` fills as they run.
 export function load(text, base) {
   const cfg = parseConfig(text, base);
   const errors = [...cfg.errors];
   const keys = loadKeys(cfg, errors);
-  const logs = keys.then(({ known }) => discover(cfg, known, errors));
-  return { cfg, errors, keys, logs };
+  let logs;
+  return {
+    cfg, errors, keys,
+    get logs() { return (logs ??= keys.then(({ known }) => discover(cfg, known, errors))); },
+    locate: (origin) => locate(cfg, origin),
+  };
 }

@@ -82,10 +82,26 @@ export async function verifyCheckpoint(cp, keys) {
   return out;
 }
 
-export async function get(url, as = 'bytes') {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-  return as === 'text' ? r.text() : new Uint8Array(await r.arrayBuffer());
+// Responses are kept in memory for the life of the page. Tiles and entry
+// bundles are immutable; anything else (checkpoints, landmarks, log lists)
+// and any failure is reused for a minute.
+const cache = new Map();
+const CACHE_MS = 60_000;
+
+export function get(url, as = 'bytes') {
+  const key = `${as} ${url}`;
+  const hit = cache.get(key);
+  if (hit && ((hit.ok && url.includes('/tile/')) || Date.now() - hit.time < CACHE_MS)) return hit.promise;
+  const entry = { time: Date.now(), ok: false };
+  entry.promise = (async () => {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+    const body = as === 'text' ? await r.text() : new Uint8Array(await r.arrayBuffer());
+    entry.ok = true;
+    return body;
+  })();
+  cache.set(key, entry);
+  return entry.promise;
 }
 
 export const fetchCheckpoint = async (prefix) => parseCheckpoint(await get(`${prefix}/checkpoint`, 'text'));

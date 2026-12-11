@@ -45,7 +45,7 @@ function commonSections(info) {
 
 // Looks for the certificate's entry in the configured logs and compares it.
 async function findLogEntry(v) {
-  const logs = (await state.logs).filter((l) => l.checkpoint.origin === v.origin);
+  const logs = await state.locate(v.origin);
   if (!logs.length) return h('span', { class: 'unk' }, 'log not found in the configured sources');
   const index = Number(v.index);
   return Promise.all(logs.map(async (log) => {
@@ -277,7 +277,6 @@ async function settingsPage() {
     render();
   };
   const { keys } = await state.keys;
-  await state.logs;
   return h('div', {},
     h('p', {}, 'One item per line: ', h('code', {}, 'loglist <url>'), ', ', h('code', {}, 'cosigner <vkey>'), ', ',
       h('code', {}, 'cacert <url>'), ', ', h('code', {}, 'ca <url>'), ', ', h('code', {}, 'log <url>'), ', ',
