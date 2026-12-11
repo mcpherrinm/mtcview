@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { concat, eq, hex, sha256, uint } from '../js/bytes.js';
+import { parseConfig, pemBlocks } from '../js/config.js';
+import { certEntry, evalInclusionProof, leafHash, parseCert, parseEntry, validSubtree, verifyCert } from '../js/mtc.js';
+import { parseCheckpoint, parseLogList, parseVkey, tilePath, verifyCheckpoint } from '../js/tlog.js';
+
+const fixture = (name, enc) => readFileSync(new URL(`fixtures/${name}`, import.meta.url), enc);
+const bytes = (name) => new Uint8Array(fixture(name));
+
+const demo = () => parseCert(pemBlocks(fixture('demo.crt', 'utf8'))[0].der);
+const keys = parseLogList(fixture('log-list.txt', 'utf8'));
+const hasMlDsa = await crypto.subtle.generateKey('ML-DSA-44', false, ['sign', 'verify']).then(() => true, () => false);
+
+function bundle() {
+  const b = bytes('entries.bin');
+  const out = [];
+  for (let p = 0; p < b.length;) { const n = uint(b, p, 2); out.push(b.slice(p + 2, p + 2 + n)); p += 2 + n; }
+  return out;
+}
+
+test('parses the demo certificate', () => {
+  const doc = demo();
+  assert.equal(doc.info.serial, (1n << 48n) | 1n);
+  assert.equal(doc.info.issuer.taid, '44947.6.2');
+  assert.equal(doc.info.key.desc, 'ML-DSA-44');
+  assert.deepEqual(doc.info.extensions.find((e) => e.name === 'subjectAltName').lines, ['DNS:mtc.certcat.dev']);
+  assert.deepEqual([doc.proof.start, doc.proof.end, doc.proof.hashes.length], [1, 2, 0]);
+  assert.deepEqual(doc.proof.sigs.map((s) => s.taid), ['44947.6.2', '66252.128.0']);
+  assert.equal(doc.proof.node.end, doc.buf.length);
+});
+
+test('certificate reconstructs its log entry', async () => {
+  const entries = bundle();
+  assert.equal(parseEntry(entries[0]).typeName, 'null_entry');
+  const entry = await certEntry(demo());
+  assert.equal(hex(entry), hex(entries[1]));
+  assert.equal(hex(await leafHash(entry)), hex(bytes('tile0.bin').subarray(32, 64)));
+  const parsed = parseEntry(entries[1]);
+  assert.equal(parsed.info.issuer.taid, '44947.6.2');
+  assert.equal(parsed.root.end, entries[1].length);
+});
+
+test('every node lies within its parent', () => {
+  const check = (n) => n.children.forEach((c) => { assert(c.start >= n.start && c.end <= n.end, c.name); check(c); });
+  check(demo().root);
+});
+
+test('subtree validity', () => {
+  assert(validSubtree(0n, 5n) && validSubtree(4n, 8n) && validSubtree(8n, 13n) && validSubtree(3n, 3n));
+  assert(!validSubtree(2n, 5n) && !validSubtree(5n, 4n) && !validSubtree(4n, 9n));
+});
+
+test('inclusion proofs against a naive Merkle tree', async () => {
+  const leaves = await Promise.all(Array.from({ length: 13 }, (_, i) => leafHash([i])));
+  const mth = async (a, b) => {
+    if (b - a === 1) return leaves[a];
+    let k = 1; while (k * 2 < b - a) k *= 2;
+    return sha256(concat([1], await mth(a, a + k), await mth(a + k, b)));
+  };
+  const path = async (m, a, b) => {
+    if (b - a === 1) return [];
+    let k = 1; while (k * 2 < b - a) k *= 2;
+    return m < a + k ? [...await path(m, a, a + k), await mth(a + k, b)] : [...await path(m, a + k, b), await mth(a, a + k)];
+  };
+  for (const [s, e] of [[0, 13], [0, 8], [8, 13], [4, 8], [12, 13], [8, 11]]) {
+    for (let i = s; i < e; i++) {
+      const got = await evalInclusionProof(i, s, e, leaves[i], await path(i, s, e));
+      assert(eq(got, await mth(s, e)), `[${s},${e}) index ${i}`);
+    }
+  }
+  await assert.rejects(evalInclusionProof(0, 0, 8, leaves[0], []));
+  await assert.rejects(evalInclusionProof(8, 0, 8, leaves[0], []));
+});
+
+test('vkeys, log lists and checkpoints', async () => {
+  const le = keys.find((k) => k.name === 'oid/1.3.6.1.4.1.44947.6.2');
+  assert.equal(le.origin, 'oid/1.3.6.1.4.1.44947.6.2.0.1');
+  assert.deepEqual([le.type, le.key.length], [6, 1312]);
+  const id = await sha256(concat(new TextEncoder().encode(`${le.name}\n`), [le.type], le.key));
+  assert.equal(hex(id.subarray(0, 4)), le.id);
+
+  const cp = parseCheckpoint(fixture('checkpoint.txt', 'utf8'));
+  assert.deepEqual([cp.origin, cp.size, cp.hash.length], ['oid/1.3.6.1.4.1.44947.6.2.0.1', 3, 32]);
+  assert.equal(cp.sigs[0].id, le.id);
+});
+
+test('tile paths', () => {
+  assert.equal(tilePath('entries', 0, 3), 'tile/entries/000.p/3');
+  assert.equal(tilePath(0, 1234067, 1234067 * 256 + 256), 'tile/0/x001/x234/067');
+  assert.equal(tilePath(1, 0, 70000), 'tile/1/000');
+  assert.equal(tilePath(1, 1, 70000), 'tile/1/001.p/17');
+});
+
+test('config', () => {
+  const cfg = parseConfig('# c\nca .\nmirror https://m.example/mirror/\nloglist list.txt\nbogus x\n', 'https://log.example/a/index.html');
+  assert.deepEqual(cfg.sources, [{ kind: 'ca', url: 'https://log.example/a' }, { kind: 'mirror', url: 'https://m.example/mirror' }]);
+  assert.deepEqual(cfg.loglists, ['https://log.example/a/list.txt']);
+  assert.equal(cfg.errors.length, 1);
+});
+
+test('ML-DSA-44 signatures', { skip: !hasMlDsa && 'no ML-DSA in this runtime' }, async () => {
+  const r = await verifyCert(demo(), keys);
+  assert.deepEqual(r.sigs.map((s) => s.status), ['valid', 'unknown key']);
+  const cp = await verifyCheckpoint(parseCheckpoint(fixture('checkpoint.txt', 'utf8')), keys);
+  assert.equal(cp[0].status, 'valid');
+});
