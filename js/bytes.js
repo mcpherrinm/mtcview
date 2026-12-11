@@ -1,11 +1,7 @@
 export const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 export const unhex = (s) => Uint8Array.from(s.match(/../g) ?? [], (x) => parseInt(x, 16));
 export const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-export function b64(b) {
-  let s = '';
-  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
-  return btoa(s);
-}
+export const b64 = (b) => btoa(String.fromCharCode(...b));
 export const utf8 = (s) => new TextEncoder().encode(s);
 export const text = (b) => new TextDecoder().decode(b);
 

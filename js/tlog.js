@@ -114,14 +114,14 @@ export function tilePath(level, n, size) {
 
 // Tiles and entry bundles never change, and are the same wherever a log is
 // served from. They are cached by log origin and path, in memory and in
-// localStorage, so a CA's log and a mirror of it share one copy.
+// Cache Storage, so a CA's log and a mirror of it share one copy.
 const tiles = new Map();
 
 function fetchTile(prefix, origin, path) {
   const key = `${origin} ${path}`;
   if (!tiles.has(key)) {
     tiles.set(key, (async () => {
-      const stored = store.read(key);
+      const stored = await store.read(key);
       if (stored) return stored;
       const b = await get(`${prefix}/${path}`);
       store.write(key, b);
