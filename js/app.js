@@ -4,7 +4,7 @@ import { isoTime, raw } from './der.js';
 import { caKey, leafHash, parseCert, parseEntry, parseTbsEntry, verifyCert } from './mtcert.js';
 import { oidLabel } from './oids.js';
 import { TILE_WIDTH, fetchCheckpoint, fetchEntries, fetchLeafHash, get, logNumber, parseLandmarks, verifyCheckpoint } from './tlog.js';
-import { h, later, status, viewer } from './viewer.js';
+import { errorView, h, later, status, viewer } from './viewer.js';
 
 const main = document.getElementById('main');
 const CONFIG_KEY = 'mtcview.config';
@@ -56,6 +56,7 @@ async function findLogEntry(v) {
       const entries = await fetchEntries(log.url, log.checkpoint, Math.floor(index / TILE_WIDTH));
       return h('div', {}, link, ' ', status(eq(entries[index % TILE_WIDTH], v.entry) ? 'matches' : 'differs'));
     } catch (e) {
+      if (e.retryAt) throw e;
       return h('div', {}, link, ' ', status(`error: ${e.message}`));
     }
   }));
@@ -94,7 +95,7 @@ async function certSections(doc, extraKeys) {
         ['Cosignatures', v.sigs.length
           ? v.sigs.map((s) => [`${s.name} `, status(s.status)])
           : 'none (landmark-relative: needs a trusted subtree)'],
-        ['Log entry', later(findLogEntry(v))],
+        ['Log entry', later(() => findLogEntry(v))],
       );
     } catch (e) {
       rows.push(['Error', status(`error: ${e.message}`)]);
@@ -177,10 +178,14 @@ function certPage() {
 // ---- Log pages -----------------------------------------------------------
 
 async function logsPage() {
-  const logs = await state.logs;
+  const { logs, errors } = await state.logs;
   const { keys } = await state.keys;
+  // Retry discovery once the last rate limit has passed.
+  const last = errors.reduce((a, e) => ((e.retryAt ?? 0) > (a?.retryAt ?? 0) ? e : a), null);
+  const retry = () => { state.resetLogs(); render(); };
   return h('div', {},
     errorBox(state.errors),
+    errors.map((e) => h('div', {}, errorView(e, e === last ? retry : null))),
     h('table', { class: 'list' },
       h('tr', {}, ['Origin', 'URL', 'Size', 'Source', 'Checkpoint signatures'].map((t) => h('th', {}, t))),
       logs.map((l) => h('tr', {},
@@ -188,7 +193,7 @@ async function logsPage() {
         h('td', {}, l.url),
         h('td', {}, String(l.checkpoint.size)),
         h('td', {}, l.via),
-        h('td', {}, later(verifyCheckpoint(l.checkpoint, keys).then(signatureLines)))))),
+        h('td', {}, later(() => verifyCheckpoint(l.checkpoint, keys).then(signatureLines)))))),
     logs.length ? null : h('p', { class: 'unk' }, 'No logs found. Add ca, log or mirror lines in Settings.'));
 }
 
@@ -214,14 +219,17 @@ async function logPage(url, params) {
   const pages = Math.ceil(cp.size / TILE_WIDTH);
   const page = Math.min(Number(params.get('page') ?? pages - 1), pages - 1);
 
-  const landmarks = get(`${url}/landmarks`, 'text').then((t) => {
+  const landmarks = () => get(`${url}/landmarks`, 'text').then((t) => {
     const lm = parseLandmarks(t);
     return h('table', {}, lm.map((l) => h('tr', {}, h('td', {}, `#${l.number}`), h('td', {}, `tree size ${l.size}`),
       h('td', {}, l.size ? `expires ${isoTime(l.expiry)}${l.expiry < new Date() ? ' (expired)' : ''}` : ''))));
-  }, () => h('span', { class: 'unk' }, 'none published'));
+  }, (e) => {
+    if (e.retryAt) throw e;
+    return h('span', { class: 'unk' }, 'none published');
+  });
 
   const entries = cp.size === 0 ? h('p', { class: 'unk' }, 'The log is empty.')
-    : later(fetchEntries(url, cp, page).then((list) => h('table', { class: 'list' },
+    : later(() => fetchEntries(url, cp, page).then((list) => h('table', { class: 'list' },
       h('tr', {}, ['Index', 'Type', 'Names', 'Not before', 'Not after'].map((t) => h('th', {}, t))),
       list.map((b, i) => entryRow(url, page * TILE_WIDTH + i, b)))));
 
@@ -232,7 +240,7 @@ async function logPage(url, params) {
       h('tr', {}, h('th', {}, 'URL'), h('td', {}, url)),
       h('tr', {}, h('th', {}, 'Tree size'), h('td', {}, String(cp.size))),
       h('tr', {}, h('th', {}, 'Root hash'), h('td', {}, hex(cp.hash))),
-      h('tr', {}, h('th', {}, 'Signatures'), h('td', {}, later(verifyCheckpoint(cp, keys).then(signatureLines)))),
+      h('tr', {}, h('th', {}, 'Signatures'), h('td', {}, later(() => verifyCheckpoint(cp, keys).then(signatureLines)))),
       h('tr', {}, h('th', {}, 'Landmarks'), h('td', {}, later(landmarks)))),
     h('h2', {}, 'Entries'),
     h('form', { class: 'bar', onsubmit: (e) => { e.preventDefault(); if (goto.value) location.hash = entryLink(url, goto.value); } },
@@ -255,7 +263,7 @@ async function entryPage(url, index) {
     ['Index', String(index)],
     ['Type', `${doc.typeName} (${doc.type})`],
     ...(n != null && doc.type === 1 ? [['Certificate serial', `0x${((n << 48n) | BigInt(index)).toString(16)}`]] : []),
-    ['Leaf hash', [hex(hash), later(fetchLeafHash(url, cp, index).then((t) =>
+    ['Leaf hash', [hex(hash), later(() => fetchLeafHash(url, cp, index).then((t) =>
       status(eq(t, hash) ? 'matches the level 0 tile' : 'differs from the level 0 tile')))]],
   ] };
   return h('div', {},
@@ -307,7 +315,7 @@ async function render() {
     else if (p.has('settings')) page = await settingsPage();
     else page = certPage();
   } catch (e) {
-    page = h('p', { class: 'bad' }, e.message);
+    page = h('p', {}, errorView(e, render));
   }
   if (mine === generation) main.replaceChildren(page);
 }
