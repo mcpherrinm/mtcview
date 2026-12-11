@@ -100,6 +100,13 @@ test('config', () => {
   assert.equal(cfg.errors.length, 1);
 });
 
+test('default configuration parses', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const cfg = parseConfig(html.match(/id="default-config">([\s\S]*?)<\/script>/)[1], 'https://example.com/');
+  assert.deepEqual(cfg.errors, []);
+  assert.equal(cfg.cosigners[0].key.length, 1312);
+});
+
 test('ML-DSA-44 signatures', { skip: !hasMlDsa && 'no ML-DSA in this runtime' }, async () => {
   const r = await verifyCert(demo(), keys);
   assert.deepEqual(r.sigs.map((s) => s.status), ['valid', 'unknown key']);

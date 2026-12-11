@@ -1,0 +1,326 @@
+import { eq, hex, sha256, unb64, unhex } from './bytes.js';
+import { load, pemBlocks } from './config.js';
+import { isoTime, raw } from './der.js';
+import { caKey, leafHash, parseCert, parseEntry, parseTbsEntry, verifyCert } from './mtc.js';
+import { oidLabel } from './oids.js';
+import { TILE_WIDTH, fetchCheckpoint, fetchEntries, fetchLeafHash, get, logNumber, parseLandmarks, verifyCheckpoint } from './tlog.js';
+import { h, later, status, viewer } from './viewer.js';
+
+const main = document.getElementById('main');
+const CONFIG_KEY = 'mtcview.config';
+const INPUT_KEY = 'mtcview.input';
+let defaultConfig = '';
+let state;
+
+const entryLink = (url, index) => `#log=${encodeURIComponent(url)}&entry=${index}`;
+const logLink = (url, page) => `#log=${encodeURIComponent(url)}${page == null ? '' : `&page=${page}`}`;
+const configText = () => localStorage.getItem(CONFIG_KEY) ?? defaultConfig;
+const errorBox = (errors) => (errors.length ? h('div', { class: 'bad' }, errors.map((e) => h('div', {}, e))) : null);
+
+// ---- Summaries -----------------------------------------------------------
+
+function extensionLines(info, name) {
+  return info.extensions.find((e) => e.name === name)?.lines;
+}
+
+function commonSections(info) {
+  const expired = info.notAfter < new Date();
+  return {
+    subject: { title: 'Subject', rows: [
+      ['Name', info.subject.text || '(empty)'],
+      ...(extensionLines(info, 'subjectAltName') ? [['Alternative names', extensionLines(info, 'subjectAltName')]] : []),
+    ] },
+    issuer: { title: 'Issuer', rows: [
+      ['Name', info.issuer.text],
+      ...(info.issuer.taid ? [['CA ID', info.issuer.taid]] : []),
+      ...(extensionLines(info, 'issuerAltName') ? [['Alternative name', extensionLines(info, 'issuerAltName')]] : []),
+    ] },
+    validity: { title: 'Validity', rows: [
+      ['Not before', isoTime(info.notBefore)],
+      ['Not after', [isoTime(info.notAfter) + (expired ? ' (expired)' : '')]],
+    ] },
+    extensions: { title: 'Extensions', rows: info.extensions.map((e) => [e.name + (e.critical ? ' (critical)' : ''), e.lines]) },
+  };
+}
+
+// Looks for the certificate's entry in the configured logs and compares it.
+async function findLogEntry(v) {
+  const logs = (await state.logs).filter((l) => l.checkpoint.origin === v.origin);
+  if (!logs.length) return h('span', { class: 'unk' }, 'log not found in the configured sources');
+  const index = Number(v.index);
+  return Promise.all(logs.map(async (log) => {
+    const link = h('a', { href: entryLink(log.url, index) }, `${log.url} entry ${index}`);
+    try {
+      const size = log.checkpoint.size;
+      if (index >= size) return h('div', {}, link, ' ', status(`not yet in checkpoint of size ${size}`));
+      const entries = await fetchEntries(log.url, Math.floor(index / TILE_WIDTH), size);
+      return h('div', {}, link, ' ', status(eq(entries[index % TILE_WIDTH], v.entry) ? 'matches' : 'differs'));
+    } catch (e) {
+      return h('div', {}, link, ' ', status(`error: ${e.message}`));
+    }
+  }));
+}
+
+async function certSections(doc, extraKeys) {
+  const { info } = doc;
+  const c = commonSections(info);
+  const sections = [c.subject, c.issuer, c.validity,
+    { title: 'Public key', rows: [
+      ['Algorithm', `${info.key.desc} (${info.key.bytes.length} bytes)`],
+      ['SPKI SHA-256', hex(await sha256(raw(info.f.subjectPublicKeyInfo)))],
+    ] },
+    { title: 'Certificate', rows: [
+      ['Serial number', `0x${info.serial.toString(16)}`],
+      ['Version', String(info.version)],
+      ['Signature algorithm', oidLabel(info.sigAlg)],
+      ['SHA-256 fingerprint', hex(await sha256(doc.buf))],
+    ] }];
+
+  if (doc.proofError) {
+    sections.push({ title: 'Merkle Tree proof', rows: [['Error', status(`error: ${doc.proofError}`)]] });
+  } else if (doc.proof) {
+    const { proof } = doc;
+    const rows = [];
+    try {
+      const { keys } = await state.keys;
+      const v = await verifyCert(doc, [...extraKeys, ...keys]);
+      rows.push(
+        ['Log', `${v.origin} (log number ${v.logNumber})`],
+        ['Index', String(v.index)],
+        ['Subtree', `[${proof.start}, ${proof.end})`],
+        ['Inclusion proof', `${proof.hashes.length} hashes`],
+        ['Entry hash', hex(v.entryHash)],
+        ['Subtree hash', v.subtreeHash ? hex(v.subtreeHash) : status(`error: ${v.error}`)],
+        ['Cosignatures', v.sigs.length
+          ? v.sigs.map((s) => [`${s.name} `, status(s.status)])
+          : 'none (landmark-relative: needs a trusted subtree)'],
+        ['Log entry', later(findLogEntry(v))],
+      );
+    } catch (e) {
+      rows.push(['Error', status(`error: ${e.message}`)]);
+    }
+    sections.push({ title: 'Merkle Tree proof', rows });
+  } else {
+    sections.push({ title: 'Signature', rows: [['Status', h('span', { class: 'unk' }, 'not verified')]] });
+  }
+  sections.push(c.extensions);
+  return sections;
+}
+
+function entrySections(doc, log) {
+  const sections = [];
+  if (log) sections.push(log);
+  if (doc.info) {
+    const c = commonSections(doc.info);
+    sections.push(c.subject, c.issuer, c.validity,
+      { title: 'Public key', rows: [['Algorithm', doc.info.key.desc], ['SPKI hash', hex(doc.info.keyHash)]] },
+      c.extensions);
+  }
+  return sections;
+}
+
+// ---- Certificate page ----------------------------------------------------
+
+function decodeInput(text) {
+  let blocks = pemBlocks(text);
+  if (!blocks.length) {
+    const t = text.replace(/\s+/g, '');
+    if (!t) return [];
+    blocks = [{ label: 'CERTIFICATE', der: /^[0-9a-f]+$/i.test(t) ? unhex(t) : unb64(t) }];
+  }
+  return blocks.map(({ label, der }) => (label === 'TBS CERTIFICATE LOG ENTRY' ? parseTbsEntry(der) : parseCert(der)));
+}
+
+const docTitle = (doc) => extensionLines(doc.info, 'subjectAltName')?.join(', ') || doc.info.subject.text || '(empty subject)';
+
+function certPage() {
+  const out = h('div');
+  const input = h('textarea', { rows: 6, spellcheck: 'false',
+    placeholder: 'Paste a certificate, a chain, or a TBS CERTIFICATE LOG ENTRY: PEM, base64 or hex' });
+  input.value = sessionStorage.getItem(INPUT_KEY) ?? '';
+
+  async function show(docs, i) {
+    const doc = docs[i];
+    const extraKeys = docs.map((d) => d.kind === 'cert' && caKey(d)).filter(Boolean);
+    const sections = doc.kind === 'cert' ? await certSections(doc, extraKeys) : entrySections(doc);
+    out.replaceChildren(h('div', {},
+      docs.length > 1 ? h('div', { class: 'bar' }, docs.map((d, j) =>
+        h('button', { disabled: j === i, onclick: () => show(docs, j) }, `${j + 1}: ${docTitle(d)}`))) : null,
+      h('h1', {}, docTitle(doc)),
+      viewer(doc, sections)));
+  }
+
+  async function view() {
+    sessionStorage.setItem(INPUT_KEY, input.value);
+    try {
+      const docs = decodeInput(input.value);
+      if (docs.length) await show(docs, 0); else out.replaceChildren();
+    } catch (e) {
+      out.replaceChildren(h('p', { class: 'bad' }, `Could not parse: ${e.message}`));
+    }
+  }
+
+  async function open(e) {
+    const b = new Uint8Array(await e.target.files[0].arrayBuffer());
+    input.value = b[0] === 0x30 ? hex(b) : new TextDecoder().decode(b);
+    view();
+  }
+
+  if (input.value) view();
+  return h('div', {}, input,
+    h('div', { class: 'bar' },
+      h('button', { onclick: view }, 'View'),
+      h('input', { type: 'file', onchange: open })),
+    out);
+}
+
+// ---- Log pages -----------------------------------------------------------
+
+async function logsPage() {
+  const logs = await state.logs;
+  const { keys } = await state.keys;
+  return h('div', {},
+    errorBox(state.errors),
+    h('table', { class: 'list' },
+      h('tr', {}, ['Origin', 'URL', 'Size', 'Source', 'Checkpoint signatures'].map((t) => h('th', {}, t))),
+      logs.map((l) => h('tr', {},
+        h('td', {}, h('a', { href: logLink(l.url) }, l.checkpoint.origin)),
+        h('td', {}, l.url),
+        h('td', {}, String(l.checkpoint.size)),
+        h('td', {}, l.via),
+        h('td', {}, later(verifyCheckpoint(l.checkpoint, keys).then(signatureLines)))))),
+    logs.length ? null : h('p', { class: 'unk' }, 'No logs found. Add ca, log or mirror lines in Settings.'));
+}
+
+const signatureLines = (sigs) => sigs.map((s) =>
+  h('div', {}, `${s.name} `, status(s.status), s.time ? h('span', { class: 'unk' }, ` ${isoTime(s.time)}`) : null));
+
+function entryRow(url, index, bytes) {
+  let cells;
+  try {
+    const { info, typeName } = parseEntry(bytes);
+    cells = info
+      ? [typeName, extensionLines(info, 'subjectAltName')?.join(', ') || info.subject.text, isoTime(info.notBefore), isoTime(info.notAfter)]
+      : [typeName, '', '', ''];
+  } catch (e) {
+    cells = [h('span', { class: 'bad' }, e.message), '', '', ''];
+  }
+  return h('tr', {}, h('td', {}, h('a', { href: entryLink(url, index) }, String(index))), cells.map((c) => h('td', {}, c)));
+}
+
+async function logPage(url, params) {
+  const cp = await fetchCheckpoint(url);
+  const { keys } = await state.keys;
+  const pages = Math.ceil(cp.size / TILE_WIDTH);
+  const page = Math.min(Number(params.get('page') ?? pages - 1), pages - 1);
+
+  const landmarks = get(`${url}/landmarks`, 'text').then((t) => {
+    const lm = parseLandmarks(t);
+    return h('table', {}, lm.map((l) => h('tr', {}, h('td', {}, `#${l.number}`), h('td', {}, `tree size ${l.size}`),
+      h('td', {}, l.size ? `expires ${isoTime(l.expiry)}${l.expiry < new Date() ? ' (expired)' : ''}` : ''))));
+  }, () => h('span', { class: 'unk' }, 'none published'));
+
+  const entries = cp.size === 0 ? h('p', { class: 'unk' }, 'The log is empty.')
+    : later(fetchEntries(url, page, cp.size).then((list) => h('table', { class: 'list' },
+      h('tr', {}, ['Index', 'Type', 'Names', 'Not before', 'Not after'].map((t) => h('th', {}, t))),
+      list.map((b, i) => entryRow(url, page * TILE_WIDTH + i, b)))));
+
+  const goto = h('input', { type: 'number', min: 0, max: cp.size - 1, placeholder: 'index' });
+  return h('div', {},
+    h('h1', {}, cp.origin),
+    h('table', { class: 'kv' },
+      h('tr', {}, h('th', {}, 'URL'), h('td', {}, url)),
+      h('tr', {}, h('th', {}, 'Tree size'), h('td', {}, String(cp.size))),
+      h('tr', {}, h('th', {}, 'Root hash'), h('td', {}, hex(cp.hash))),
+      h('tr', {}, h('th', {}, 'Signatures'), h('td', {}, later(verifyCheckpoint(cp, keys).then(signatureLines)))),
+      h('tr', {}, h('th', {}, 'Landmarks'), h('td', {}, later(landmarks)))),
+    h('h2', {}, 'Entries'),
+    h('form', { class: 'bar', onsubmit: (e) => { e.preventDefault(); if (goto.value) location.hash = entryLink(url, goto.value); } },
+      page > 0 ? h('a', { href: logLink(url, page - 1) }, '‹ older') : null,
+      h('span', {}, `${page * TILE_WIDTH}–${Math.min(cp.size, (page + 1) * TILE_WIDTH) - 1} of ${cp.size}`),
+      page < pages - 1 ? h('a', { href: logLink(url, page + 1) }, 'newer ›') : null,
+      goto, h('button', {}, 'Go to entry')),
+    entries);
+}
+
+async function entryPage(url, index) {
+  const cp = await fetchCheckpoint(url);
+  if (!(index >= 0 && index < cp.size)) throw new Error(`entry ${index} is not in the log (tree size ${cp.size})`);
+  const bytes = (await fetchEntries(url, Math.floor(index / TILE_WIDTH), cp.size))[index % TILE_WIDTH];
+  const doc = parseEntry(bytes);
+  const hash = await leafHash(bytes);
+  const n = logNumber(cp.origin);
+  const log = { title: 'Log entry', rows: [
+    ['Log', h('a', { href: logLink(url, Math.floor(index / TILE_WIDTH)) }, cp.origin)],
+    ['Index', String(index)],
+    ['Type', `${doc.typeName} (${doc.type})`],
+    ...(n != null && doc.type === 1 ? [['Certificate serial', `0x${((n << 48n) | BigInt(index)).toString(16)}`]] : []),
+    ['Leaf hash', [hex(hash), later(fetchLeafHash(url, index, cp.size).then((t) =>
+      status(eq(t, hash) ? 'matches the level 0 tile' : 'differs from the level 0 tile')))]],
+  ] };
+  return h('div', {},
+    h('div', { class: 'bar' },
+      index > 0 ? h('a', { href: entryLink(url, index - 1) }, '‹ previous') : null,
+      index < cp.size - 1 ? h('a', { href: entryLink(url, index + 1) }, 'next ›') : null),
+    h('h1', {}, `${cp.origin} entry ${index}`),
+    viewer(doc, entrySections(doc, log)));
+}
+
+// ---- Settings ------------------------------------------------------------
+
+async function settingsPage() {
+  const input = h('textarea', { rows: 16, spellcheck: 'false', wrap: 'off' });
+  input.value = configText();
+  const apply = (text) => {
+    if (text == null) localStorage.removeItem(CONFIG_KEY); else localStorage.setItem(CONFIG_KEY, text);
+    state = load(configText(), location.href);
+    render();
+  };
+  const { keys } = await state.keys;
+  await state.logs;
+  return h('div', {},
+    h('p', {}, 'One item per line: ', h('code', {}, 'loglist <url>'), ', ', h('code', {}, 'cosigner <vkey>'), ', ',
+      h('code', {}, 'cacert <url>'), ', ', h('code', {}, 'ca <url>'), ', ', h('code', {}, 'log <url>'), ', ',
+      h('code', {}, 'mirror <url>'), ', ', h('code', {}, 'home logs'), '. Log list lines may be pasted directly. Saved in this browser.'),
+    input,
+    h('div', { class: 'bar' },
+      h('button', { onclick: () => apply(input.value) }, 'Save'),
+      h('button', { onclick: () => apply(null) }, 'Reset to default')),
+    errorBox(state.errors),
+    h('h2', {}, `Keys (${keys.length})`),
+    h('table', { class: 'list' },
+      h('tr', {}, ['Name', 'Key ID', 'Type', 'Log origin', 'Source'].map((t) => h('th', {}, t))),
+      keys.map((k) => h('tr', {}, [k.name, k.id ?? '', { 1: 'Ed25519', 4: 'Ed25519 cosignature', 6: 'ML-DSA-44' }[k.type] ?? String(k.type),
+        k.origin ?? '', k.source ?? ''].map((c) => h('td', {}, c))))));
+}
+
+// ---- Routing -------------------------------------------------------------
+
+let generation = 0;
+async function render() {
+  const mine = ++generation;
+  const p = new URLSearchParams(location.hash.slice(1));
+  main.replaceChildren(h('p', { class: 'unk' }, 'Loading…'));
+  let page;
+  try {
+    if (p.has('log')) page = p.has('entry') ? await entryPage(p.get('log'), Number(p.get('entry'))) : await logPage(p.get('log'), p);
+    else if (p.has('logs') || (!location.hash.slice(1) && state.cfg.home === 'logs')) page = await logsPage();
+    else if (p.has('settings')) page = await settingsPage();
+    else page = certPage();
+  } catch (e) {
+    page = h('p', { class: 'bad' }, e.message);
+  }
+  if (mine === generation) main.replaceChildren(page);
+}
+
+async function start() {
+  defaultConfig = document.getElementById('default-config').textContent.trim();
+  for (const link of document.querySelectorAll('link[rel="mtcview-config"]')) {
+    defaultConfig += `\n${await get(link.href, 'text').catch(() => '')}`;
+  }
+  state = load(configText(), location.href);
+  window.addEventListener('hashchange', render);
+  render();
+}
+
+start();
