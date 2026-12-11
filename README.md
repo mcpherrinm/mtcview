@@ -42,6 +42,6 @@ Logs on another origin must send `Access-Control-Allow-Origin`.
 ## Development
 
     python3 -m http.server     # then open http://localhost:8000/
-    node --test test/
+    node --test
 
 Pushing to `main` runs the tests and publishes to GitHub Pages.
