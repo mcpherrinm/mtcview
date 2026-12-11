@@ -1,6 +1,7 @@
 // Tiled transparency logs: checkpoints, signed notes, verifier keys, log lists,
 // tiles and entry bundles (c2sp.org/tlog-tiles, tlog-checkpoint, signed-note).
 import { concat, hex, sha256, uint, unb64, utf8 } from './bytes.js';
+import * as store from './cache.js';
 import { cosignedSubtree, verifyMlDsa44 } from './mtcert.js';
 
 // <name>+<key id hex>+base64(type || key)
@@ -82,10 +83,21 @@ export async function verifyCheckpoint(cp, keys) {
   return out;
 }
 
-export async function get(url, as = 'bytes') {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-  return as === 'text' ? r.text() : new Uint8Array(await r.arrayBuffer());
+// Responses, including failures, are reused for a minute.
+const cache = new Map();
+const CACHE_MS = 60_000;
+
+export function get(url, as = 'bytes') {
+  const key = `${as} ${url}`;
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.time < CACHE_MS) return hit.promise;
+  const promise = (async () => {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+    return as === 'text' ? r.text() : new Uint8Array(await r.arrayBuffer());
+  })();
+  cache.set(key, { time: Date.now(), promise });
+  return promise;
 }
 
 export const fetchCheckpoint = async (prefix) => parseCheckpoint(await get(`${prefix}/checkpoint`, 'text'));
@@ -100,9 +112,30 @@ export function tilePath(level, n, size) {
   return `tile/${level}/${path}${width < TILE_WIDTH ? `.p/${width}` : ''}`;
 }
 
-// The entries of bundle n: big-endian uint16 length-prefixed.
-export async function fetchEntries(prefix, n, size) {
-  const b = await get(`${prefix}/${tilePath('entries', n, size)}`);
+// Tiles and entry bundles never change, and are the same wherever a log is
+// served from. They are cached by log origin and path, in memory and in
+// Cache Storage, so a CA's log and a mirror of it share one copy.
+const tiles = new Map();
+
+function fetchTile(prefix, origin, path) {
+  const key = `${origin} ${path}`;
+  if (!tiles.has(key)) {
+    tiles.set(key, (async () => {
+      const stored = await store.read(key);
+      if (stored) return stored;
+      const b = await get(`${prefix}/${path}`);
+      store.write(key, b);
+      return b;
+    })());
+    tiles.get(key).catch(() => tiles.delete(key));
+  }
+  return tiles.get(key);
+}
+
+// The entries of bundle n: big-endian uint16 length-prefixed. `cp` is the
+// log's checkpoint, for its origin and size.
+export async function fetchEntries(prefix, cp, n) {
+  const b = await fetchTile(prefix, cp.origin, tilePath('entries', n, cp.size));
   const out = [];
   for (let p = 0; p < b.length;) {
     const len = uint(b, p, 2);
@@ -113,8 +146,8 @@ export async function fetchEntries(prefix, n, size) {
 }
 
 // The hash of leaf `index`, read from its level 0 tile.
-export async function fetchLeafHash(prefix, index, size) {
-  const b = await get(`${prefix}/${tilePath(0, Math.floor(index / TILE_WIDTH), size)}`);
+export async function fetchLeafHash(prefix, cp, index) {
+  const b = await fetchTile(prefix, cp.origin, tilePath(0, Math.floor(index / TILE_WIDTH), cp.size));
   const o = (index % TILE_WIDTH) * 32;
   return b.subarray(o, o + 32);
 }
