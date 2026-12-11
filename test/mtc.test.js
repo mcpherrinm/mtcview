@@ -113,3 +113,26 @@ test('ML-DSA-44 signatures', { skip: !hasMlDsa && 'no ML-DSA in this runtime' },
   const cp = await verifyCheckpoint(parseCheckpoint(fixture('checkpoint.txt', 'utf8')), keys);
   assert.equal(cp[0].status, 'valid');
 });
+
+test('persistent cache evicts the oldest entries', async () => {
+  const items = new Map();
+  globalThis.localStorage = {
+    get length() { return items.size; },
+    key: (i) => [...items.keys()][i],
+    getItem: (k) => items.get(k) ?? null,
+    setItem: (k, v) => items.set(k, v),
+    removeItem: (k) => items.delete(k),
+  };
+  const cache = await import('../js/cache.js');
+  const blob = (x) => new Uint8Array(500_000).fill(x);
+  for (const x of [1, 2, 3, 4]) {
+    cache.write(`origin tile/${x}`, blob(x));
+    await new Promise((r) => setTimeout(r, 2));
+  }
+  assert.equal(cache.read('origin tile/1'), null);
+  assert(eq(cache.read('origin tile/4'), blob(4)));
+  assert.equal(items.size, 2);
+  cache.write('origin big', new Uint8Array(1_000_000));
+  assert.equal(cache.read('origin big'), null);
+  delete globalThis.localStorage;
+});

@@ -51,9 +51,9 @@ async function findLogEntry(v) {
   return Promise.all(logs.map(async (log) => {
     const link = h('a', { href: entryLink(log.url, index) }, `${log.url} entry ${index}`);
     try {
-      const size = log.checkpoint.size;
+      const { size } = log.checkpoint;
       if (index >= size) return h('div', {}, link, ' ', status(`not yet in checkpoint of size ${size}`));
-      const entries = await fetchEntries(log.url, Math.floor(index / TILE_WIDTH), size);
+      const entries = await fetchEntries(log.url, log.checkpoint, Math.floor(index / TILE_WIDTH));
       return h('div', {}, link, ' ', status(eq(entries[index % TILE_WIDTH], v.entry) ? 'matches' : 'differs'));
     } catch (e) {
       return h('div', {}, link, ' ', status(`error: ${e.message}`));
@@ -221,7 +221,7 @@ async function logPage(url, params) {
   }, () => h('span', { class: 'unk' }, 'none published'));
 
   const entries = cp.size === 0 ? h('p', { class: 'unk' }, 'The log is empty.')
-    : later(fetchEntries(url, page, cp.size).then((list) => h('table', { class: 'list' },
+    : later(fetchEntries(url, cp, page).then((list) => h('table', { class: 'list' },
       h('tr', {}, ['Index', 'Type', 'Names', 'Not before', 'Not after'].map((t) => h('th', {}, t))),
       list.map((b, i) => entryRow(url, page * TILE_WIDTH + i, b)))));
 
@@ -246,7 +246,7 @@ async function logPage(url, params) {
 async function entryPage(url, index) {
   const cp = await fetchCheckpoint(url);
   if (!(index >= 0 && index < cp.size)) throw new Error(`entry ${index} is not in the log (tree size ${cp.size})`);
-  const bytes = (await fetchEntries(url, Math.floor(index / TILE_WIDTH), cp.size))[index % TILE_WIDTH];
+  const bytes = (await fetchEntries(url, cp, Math.floor(index / TILE_WIDTH)))[index % TILE_WIDTH];
   const doc = parseEntry(bytes);
   const hash = await leafHash(bytes);
   const n = logNumber(cp.origin);
@@ -255,7 +255,7 @@ async function entryPage(url, index) {
     ['Index', String(index)],
     ['Type', `${doc.typeName} (${doc.type})`],
     ...(n != null && doc.type === 1 ? [['Certificate serial', `0x${((n << 48n) | BigInt(index)).toString(16)}`]] : []),
-    ['Leaf hash', [hex(hash), later(fetchLeafHash(url, index, cp.size).then((t) =>
+    ['Leaf hash', [hex(hash), later(fetchLeafHash(url, cp, index).then((t) =>
       status(eq(t, hash) ? 'matches the level 0 tile' : 'differs from the level 0 tile')))]],
   ] };
   return h('div', {},
