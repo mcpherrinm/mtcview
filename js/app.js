@@ -1,7 +1,7 @@
 import { eq, hex, sha256, unb64, unhex } from './bytes.js';
 import { load, pemBlocks } from './config.js';
 import { isoTime, raw } from './der.js';
-import { caKey, leafHash, parseCert, parseEntry, parseTbsEntry, verifyCert } from './mtc.js';
+import { caKey, leafHash, parseCert, parseEntry, parseTbsEntry, verifyCert } from './mtcert.js';
 import { oidLabel } from './oids.js';
 import { TILE_WIDTH, fetchCheckpoint, fetchEntries, fetchLeafHash, get, logNumber, parseLandmarks, verifyCheckpoint } from './tlog.js';
 import { h, later, status, viewer } from './viewer.js';

@@ -1,7 +1,7 @@
 // Tiled transparency logs: checkpoints, signed notes, verifier keys, log lists,
 // tiles and entry bundles (c2sp.org/tlog-tiles, tlog-checkpoint, signed-note).
 import { concat, hex, sha256, uint, unb64, utf8 } from './bytes.js';
-import { cosignedSubtree, verifyMlDsa44 } from './mtc.js';
+import { cosignedSubtree, verifyMlDsa44 } from './mtcert.js';
 
 // <name>+<key id hex>+base64(type || key)
 export function parseVkey(s) {
