@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { concat, eq, hex, sha256, uint } from '../js/bytes.js';
 import { parseConfig, pemBlocks } from '../js/config.js';
-import { certEntry, evalInclusionProof, leafHash, parseCert, parseEntry, validSubtree, verifyCert } from '../js/mtc.js';
+import { certEntry, evalInclusionProof, leafHash, parseCert, parseEntry, validSubtree, verifyCert } from '../js/mtcert.js';
 import { parseCheckpoint, parseLogList, parseVkey, tilePath, verifyCheckpoint } from '../js/tlog.js';
 
 const fixture = (name, enc) => readFileSync(new URL(`fixtures/${name}`, import.meta.url), enc);

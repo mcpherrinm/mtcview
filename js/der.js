@@ -1,6 +1,6 @@
 // Minimal DER parser. Every node records its byte range in the source buffer:
 //   { buf, start, hlen, end, cls, tag, constructed, type, value, children, name }
-// The same node shape is used for the TLS-syntax structures in mtc.js.
+// The same node shape is used for the TLS-syntax structures in mtcert.js.
 import { hex, short, text } from './bytes.js';
 import { oidLabel } from './oids.js';
 

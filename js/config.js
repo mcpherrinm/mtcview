@@ -11,7 +11,7 @@
 // Log list lines (vkey, origin, ...) may also be given inline. URLs may be
 // relative to the page, so "ca ." works when served from a CA's prefix.
 import { unb64 } from './bytes.js';
-import { caKey, parseCert } from './mtc.js';
+import { caKey, parseCert } from './mtcert.js';
 import { fetchCheckpoint, get, keyId, mirrorPath, parseLogList, parseVkey } from './tlog.js';
 
 export function parseConfig(text, base) {
