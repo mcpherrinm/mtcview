@@ -52,6 +52,10 @@ table.list td { border-bottom: 1px solid var(--line); font-family: var(--mono); 
 .hex .bytes .on { background: var(--sel); }
 .hex .bytes .hd { background: var(--hd); }
 .hex .ascii { color: var(--dim); white-space: pre; }
+table.matrix { width: auto; }
+table.matrix td { white-space: nowrap; }
+table.matrix th { vertical-align: bottom; }
+table.matrix th.mirror { max-width: 7em; font-weight: normal; font-size: 11px; }
 @media (max-width: 1000px) {
   .panes { grid-template-columns: minmax(0, 1fr); }
   .tree, .hex { max-height: 45vh; }

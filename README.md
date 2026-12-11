@@ -22,6 +22,7 @@ the browser. The default is the `default-config` block in `index.html`; a
 
 | Line | Meaning |
 |---|---|
+| `cosigners <url>` | A list of issuers and mirrors in the format of [cosigners.json](https://www.gstatic.com/mtcs/cosigners/v1/cosigners.json) |
 | `loglist <url>` | A [log list](https://witness-network.org/log-list-format/): log keys and origins |
 | `cosigner <vkey>` | A witness or mirror cosigner key |
 | `cacert <url>` | A PEM Merkle Tree CA certificate, for its cosigner key |
@@ -38,6 +39,16 @@ copy the files there and set the default configuration to:
     home logs
 
 Logs on another origin must send `Access-Control-Allow-Origin`.
+
+The Logs page shows one row per log and one column per mirror. Logs come from
+the cosigners list, from `ca` and `log` lines, and from log lists; mirrors come
+from the cosigners list and `mirror` lines.
+
+`gstatic.com` does not send CORS headers, so the page cannot read the cosigners
+list from there. The deploy workflow copies it to `cosigners.json` beside the
+page, daily. For local development, fetch a copy yourself:
+
+    curl -o cosigners.json https://www.gstatic.com/mtcs/cosigners/v1/cosigners.json
 
 ## Development
 

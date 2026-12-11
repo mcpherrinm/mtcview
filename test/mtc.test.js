@@ -144,3 +144,19 @@ test('Retry-After parsing', async () => {
   assert.equal(retryTime(null), null);
   assert.equal(retryTime('soon'), null);
 });
+
+test('cosigners list', async () => {
+  const { parseCosigners } = await import('../js/config.js');
+  const dir = parseCosigners(JSON.parse(fixture('cosigners.json', 'utf8')), 'test');
+  const magnolia = dir.issuers.find((c) => c.id === '66252.128.1');
+  assert.deepEqual([magnolia.url, magnolia.min, magnolia.name], ['https://testing-1.magnolia-ca.dev/log', 1, 'Geomys Magnolia Test CA 1']);
+  assert.equal(dir.issuers.find((c) => c.id === '52580.200109.2.1').min, 3);
+  const mirror = dir.mirrors.find((c) => c.id === '66252.128.0');
+  assert.equal(mirror.url, 'https://witness.navigli.skylight.geomys.org/mirror');
+
+  // key_sha256 is the hash of the key's SubjectPublicKeyInfo.
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const key = parseConfig(html.match(/id="default-config">([\s\S]*?)<\/script>/)[1], 'https://example.com/').cosigners[0];
+  const spki = concat(Buffer.from('30820532300b06096086480165030403110382052100', 'hex'), key.key);
+  assert.equal(hex(await sha256(spki)), mirror.keyHash);
+});

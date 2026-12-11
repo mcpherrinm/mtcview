@@ -94,11 +94,14 @@ export function get(url, as = 'bytes') {
   if (hit && Date.now() < hit.until) return hit.promise;
   const entry = { until: Date.now() + CACHE_MS };
   entry.promise = (async () => {
-    const r = await fetch(url);
+    const r = await fetch(url).catch(() => {
+      throw new Error(`${url}: request failed (unreachable, or no CORS headers)`);
+    });
     if (!r.ok) {
       // The body often says why, e.g. a rate limiter's instructions.
       const body = (await r.text().catch(() => '')).trim().slice(0, 200);
       const e = new Error(`${url}: HTTP ${r.status}${body && !body.startsWith('<') ? ` (${body})` : ''}`);
+      e.status = r.status;
       if (r.status === 429) {
         // Readable cross-origin only if the server exposes the header.
         e.retryAfter = r.headers.get('retry-after');
