@@ -1,0 +1,139 @@
+// Tiled transparency logs: checkpoints, signed notes, verifier keys, log lists,
+// tiles and entry bundles (c2sp.org/tlog-tiles, tlog-checkpoint, signed-note).
+import { concat, hex, sha256, uint, unb64, utf8 } from './bytes.js';
+import { cosignedSubtree, verifyMlDsa44 } from './mtc.js';
+
+// <name>+<key id hex>+base64(type || key)
+export function parseVkey(s) {
+  const [name, id, ...rest] = s.trim().split('+');
+  const key = rest.join('+'); // base64 may itself contain '+'
+  if (!key) throw new Error(`malformed vkey: ${s.slice(0, 40)}`);
+  const bytes = unb64(key);
+  return { name, id, type: bytes[0], key: bytes.subarray(1) };
+}
+
+// The signed-note key ID: SHA-256(name || "\n" || type || key)[:4], in hex.
+export const keyId = async (name, type, key) => hex((await sha256(concat(utf8(`${name}\n`), [type], key))).subarray(0, 4));
+
+// witness-network.org/log-list-format. Lenient: header and qpd are ignored.
+export function parseLogList(text, source) {
+  const logs = [];
+  for (const line of text.split('\n').map((l) => l.trim())) {
+    if (!line || line.startsWith('#')) continue;
+    const sp = line.indexOf(' ');
+    const [k, v] = sp < 0 ? [line, ''] : [line.slice(0, sp), line.slice(sp + 1).trim()];
+    if (k === 'vkey') {
+      const key = parseVkey(v);
+      logs.push({ ...key, origin: key.name, source });
+    } else if (logs.length && (k === 'origin' || k === 'contact')) {
+      logs.at(-1)[k] = v;
+    }
+  }
+  return logs;
+}
+
+export function parseCheckpoint(text) {
+  const split = text.indexOf('\n\n');
+  if (split < 0) throw new Error('not a signed note');
+  const body = text.slice(0, split + 1);
+  const [origin, size, hash, ...extensions] = body.trimEnd().split('\n');
+  const sigs = [];
+  for (const line of text.slice(split + 2).split('\n')) {
+    const m = line.match(/^— (\S+) (\S+)$/);
+    if (!m) continue;
+    const bytes = unb64(m[2]);
+    sigs.push({ name: m[1], id: hex(bytes.subarray(0, 4)), sig: bytes.subarray(4) });
+  }
+  if (!/^\d+$/.test(size)) throw new Error('malformed checkpoint');
+  return { body, origin, size: Number(size), hash: unb64(hash), extensions, sigs };
+}
+
+async function ed25519(key, sig, message) {
+  try {
+    const k = await crypto.subtle.importKey('raw', key, 'Ed25519', false, ['verify']);
+    return (await crypto.subtle.verify('Ed25519', k, sig, message)) ? 'valid' : 'invalid';
+  } catch {
+    return 'invalid';
+  }
+}
+
+// Checks each note signature against `keys`. Returns [{ name, id, status, time }].
+export async function verifyCheckpoint(cp, keys) {
+  const out = [];
+  for (const { name, id, sig } of cp.sigs) {
+    const key = keys.find((k) => k.name === name && k.id === id);
+    const r = { name, id, status: 'unknown key' };
+    const timestamp = () => {
+      const t = uint(sig, 0, 8);
+      if (t) r.time = new Date(t * 1000);
+      return t;
+    };
+    if (key?.type === 6) {
+      r.status = await verifyMlDsa44(key.key, sig.subarray(8), cosignedSubtree(name, timestamp(), cp.origin, 0, cp.size, cp.hash));
+    } else if (key?.type === 4) {
+      r.status = await ed25519(key.key, sig.subarray(8), utf8(`cosignature/v1\ntime ${timestamp()}\n${cp.body}`));
+    } else if (key?.type === 1) {
+      r.status = await ed25519(key.key, sig, utf8(cp.body));
+    } else if (key) {
+      r.status = `unsupported key type ${key.type}`;
+    }
+    out.push(r);
+  }
+  return out;
+}
+
+export async function get(url, as = 'bytes') {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  return as === 'text' ? r.text() : new Uint8Array(await r.arrayBuffer());
+}
+
+export const fetchCheckpoint = async (prefix) => parseCheckpoint(await get(`${prefix}/checkpoint`, 'text'));
+
+export const TILE_WIDTH = 256;
+
+// Path of tile n at the given level ("entries" or 0..63) in a tree of `size`.
+export function tilePath(level, n, size) {
+  const parts = String(n).padStart(Math.ceil(String(n).length / 3) * 3, '0').match(/.{3}/g);
+  const path = parts.map((p, i) => (i < parts.length - 1 ? `x${p}` : p)).join('/');
+  const width = Math.floor(size / TILE_WIDTH ** (level === 'entries' ? 0 : level)) - n * TILE_WIDTH;
+  return `tile/${level}/${path}${width < TILE_WIDTH ? `.p/${width}` : ''}`;
+}
+
+// The entries of bundle n: big-endian uint16 length-prefixed.
+export async function fetchEntries(prefix, n, size) {
+  const b = await get(`${prefix}/${tilePath('entries', n, size)}`);
+  const out = [];
+  for (let p = 0; p < b.length;) {
+    const len = uint(b, p, 2);
+    out.push(b.slice(p + 2, p + 2 + len));
+    p += 2 + len;
+  }
+  return out;
+}
+
+// The hash of leaf `index`, read from its level 0 tile.
+export async function fetchLeafHash(prefix, index, size) {
+  const b = await get(`${prefix}/${tilePath(0, Math.floor(index / TILE_WIDTH), size)}`);
+  const o = (index % TILE_WIDTH) * 32;
+  return b.subarray(o, o + 32);
+}
+
+// c2sp.org/mtc-tlog landmarks document -> [{ number, size, expiry }], newest first.
+export function parseLandmarks(text) {
+  const [latest, ...lines] = text.trimEnd().split('\n');
+  return lines.map((l, i) => {
+    const [size, expiry] = l.split(' ').map(Number);
+    return { number: Number(latest) - i, size, expiry: new Date(expiry * 1000) };
+  });
+}
+
+// A mirror serves each log at <prefix>/<hex sha256(origin)> (c2sp.org/tlog-mirror).
+export const mirrorPath = async (origin) => hex(await sha256(utf8(origin)));
+
+// The issuance log number from an MTC log origin (oid/1.3.6.1.4.1.<ca>.0.<n>).
+export function logNumber(origin) {
+  const m = origin.match(/^oid\/[\d.]+\.0\.(\d+)$/);
+  return m ? BigInt(m[1]) : null;
+}
+
