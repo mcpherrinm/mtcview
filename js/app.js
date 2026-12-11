@@ -190,36 +190,48 @@ function sizeCell(url, cp, keys, ahead) {
 
 const failedCell = (e) => h('span', { class: 'bad', title: e.message }, e.status ? String(e.status) : '×');
 
-async function mirrorCell(mirror, row, keys) {
+// A mirror's copy of a log: { url, checkpoint }, { error }, or null if absent.
+async function mirrorCopy(mirror, row) {
   const url = `${mirror.url}/${await mirrorPath(row.origin)}`;
   try {
-    return sizeCell(url, await fetchCheckpoint(url), keys, row.checkpoint?.size);
-  } catch (e) {
-    return e.status === 404 ? '' : failedCell(e);
+    return { url, checkpoint: await fetchCheckpoint(url) };
+  } catch (error) {
+    return error.status === 404 ? null : { error };
   }
 }
 
 // One row per log, with the issuer's own copy and then a column per mirror.
+// Mirrors that returned no log at all are listed underneath instead.
 async function logsPage() {
   const { rows, errors } = await state.logs;
   const { keys, mirrors } = await state.keys;
+  const copies = await Promise.all(mirrors.map((m) => Promise.all(rows.map((r) => mirrorCopy(m, r)))));
+  const columns = mirrors.map((mirror, i) => ({ mirror, copies: copies[i] }));
+  const shown = columns.filter((c) => c.copies.some((x) => x?.checkpoint));
+  const empty = columns.filter((c) => !shown.includes(c));
   // Retry discovery once the last rate limit has passed.
   const last = errors.reduce((a, e) => ((e.retryAt ?? 0) > (a?.retryAt ?? 0) ? e : a), null);
   const retry = () => { state.resetLogs(); render(); };
+  const cell = (copy, ahead) => (copy?.checkpoint ? sizeCell(copy.url, copy.checkpoint, keys, ahead) : copy?.error ? failedCell(copy.error) : '');
   return h('div', {},
     errorBox(state.errors),
     errors.map((e) => h('div', {}, errorView(e, e === last ? retry : null))),
     h('table', { class: 'list matrix' },
       h('tr', {}, h('th', {}, 'Log'), h('th', {}, 'Issuer'),
-        mirrors.map((m) => h('th', { class: 'mirror', title: m.url }, m.name))),
-      rows.map((r) => h('tr', {},
+        shown.map((c) => h('th', { class: 'mirror', title: c.mirror.url }, c.mirror.name))),
+      rows.map((r, i) => h('tr', {},
         h('td', {}, r.checkpoint ? h('a', { href: logLink(r.url) }, r.origin) : r.origin,
-          r.name ? h('div', { class: 'unk' }, r.name) : null),
-        h('td', {}, r.checkpoint ? sizeCell(r.url, r.checkpoint, keys) : r.error ? failedCell(r.error) : ''),
-        mirrors.map((m) => h('td', {}, later(() => mirrorCell(m, r, keys))))))),
-    rows.length ? null : h('p', { class: 'unk' }, 'No logs found. Add cosigners, ca, log or loglist lines in Settings.'),
-    h('p', { class: 'unk' }, 'Numbers are tree sizes; −n is how far a mirror is behind the issuer. Green means a checkpoint signature verified. '
-      + 'A blank cell means the mirror does not have the log; a red cell is a failed request (hover for why).'));
+          r.name ? h('div', { class: 'unk' }, r.name) : null,
+          r.url ? h('div', { class: 'unk' }, r.url) : null),
+        h('td', {}, cell(r)),
+        shown.map((c) => h('td', {}, cell(c.copies[i], r.checkpoint?.size)))))),
+    rows.length ? null : h('p', { class: 'unk' }, 'No logs found.'),
+    empty.length ? [
+      h('h2', {}, 'Mirrors with no logs'),
+      h('table', { class: 'list matrix' }, empty.map((c) => h('tr', {},
+        h('td', {}, c.mirror.name), h('td', {}, c.mirror.url),
+        h('td', {}, c.copies.find((x) => x?.error)?.error.message.replace(/^\S+: /, '') ?? '')))),
+    ] : null);
 }
 
 const signatureLines = (sigs) => sigs.map((s) =>
