@@ -3,7 +3,7 @@ import { load, pemBlocks } from './config.js';
 import { isoTime, raw } from './der.js';
 import { caKey, leafHash, parseCert, parseEntry, parseTbsEntry, verifyCert } from './mtcert.js';
 import { oidLabel } from './oids.js';
-import { TILE_WIDTH, fetchCheckpoint, fetchEntries, fetchLeafHash, get, logNumber, parseLandmarks, verifyCheckpoint } from './tlog.js';
+import { TILE_WIDTH, fetchCheckpoint, fetchEntries, fetchLeafHash, get, logNumber, mirrorPath, parseLandmarks, verifyCheckpoint } from './tlog.js';
 import { errorView, h, later, status, viewer } from './viewer.js';
 
 const main = document.getElementById('main');
@@ -49,7 +49,7 @@ async function findLogEntry(v) {
   if (!logs.length) return h('span', { class: 'unk' }, 'log not found in the configured sources');
   const index = Number(v.index);
   return Promise.all(logs.map(async (log) => {
-    const link = h('a', { href: entryLink(log.url, index) }, `${log.url} entry ${index}`);
+    const link = h('a', { href: entryLink(log.url, index), title: log.url }, `${log.name || log.url} entry ${index}`);
     try {
       const { size } = log.checkpoint;
       if (index >= size) return h('div', {}, link, ' ', status(`not yet in checkpoint of size ${size}`));
@@ -177,24 +177,49 @@ function certPage() {
 
 // ---- Log pages -----------------------------------------------------------
 
+// A checkpoint as a table cell: its tree size, linked to the log, coloured by
+// whether its signatures verify. `ahead` is the issuer's tree size, if known.
+function sizeCell(url, cp, keys, ahead) {
+  const link = h('a', { href: logLink(url) }, String(cp.size));
+  verifyCheckpoint(cp, keys).then((sigs) => {
+    link.className = sigs.some((s) => s.status === 'invalid') ? 'bad' : sigs.some((s) => s.status === 'valid') ? 'ok' : '';
+    link.title = sigs.map((s) => `${s.name}: ${s.status}`).join('\n');
+  });
+  return ahead > cp.size ? [link, h('span', { class: 'unk' }, ` −${ahead - cp.size}`)] : link;
+}
+
+const failedCell = (e) => h('span', { class: 'bad', title: e.message }, e.status ? String(e.status) : '×');
+
+async function mirrorCell(mirror, row, keys) {
+  const url = `${mirror.url}/${await mirrorPath(row.origin)}`;
+  try {
+    return sizeCell(url, await fetchCheckpoint(url), keys, row.checkpoint?.size);
+  } catch (e) {
+    return e.status === 404 ? '' : failedCell(e);
+  }
+}
+
+// One row per log, with the issuer's own copy and then a column per mirror.
 async function logsPage() {
-  const { logs, errors } = await state.logs;
-  const { keys } = await state.keys;
+  const { rows, errors } = await state.logs;
+  const { keys, mirrors } = await state.keys;
   // Retry discovery once the last rate limit has passed.
   const last = errors.reduce((a, e) => ((e.retryAt ?? 0) > (a?.retryAt ?? 0) ? e : a), null);
   const retry = () => { state.resetLogs(); render(); };
   return h('div', {},
     errorBox(state.errors),
     errors.map((e) => h('div', {}, errorView(e, e === last ? retry : null))),
-    h('table', { class: 'list' },
-      h('tr', {}, ['Origin', 'URL', 'Size', 'Source', 'Checkpoint signatures'].map((t) => h('th', {}, t))),
-      logs.map((l) => h('tr', {},
-        h('td', {}, h('a', { href: logLink(l.url) }, l.checkpoint.origin)),
-        h('td', {}, l.url),
-        h('td', {}, String(l.checkpoint.size)),
-        h('td', {}, l.via),
-        h('td', {}, later(() => verifyCheckpoint(l.checkpoint, keys).then(signatureLines)))))),
-    logs.length ? null : h('p', { class: 'unk' }, 'No logs found. Add ca, log or mirror lines in Settings.'));
+    h('table', { class: 'list matrix' },
+      h('tr', {}, h('th', {}, 'Log'), h('th', {}, 'Issuer'),
+        mirrors.map((m) => h('th', { class: 'mirror', title: m.url }, m.name))),
+      rows.map((r) => h('tr', {},
+        h('td', {}, r.checkpoint ? h('a', { href: logLink(r.url) }, r.origin) : r.origin,
+          r.name ? h('div', { class: 'unk' }, r.name) : null),
+        h('td', {}, r.checkpoint ? sizeCell(r.url, r.checkpoint, keys) : r.error ? failedCell(r.error) : ''),
+        mirrors.map((m) => h('td', {}, later(() => mirrorCell(m, r, keys))))))),
+    rows.length ? null : h('p', { class: 'unk' }, 'No logs found. Add cosigners, ca, log or loglist lines in Settings.'),
+    h('p', { class: 'unk' }, 'Numbers are tree sizes; −n is how far a mirror is behind the issuer. Green means a checkpoint signature verified. '
+      + 'A blank cell means the mirror does not have the log; a red cell is a failed request (hover for why).'));
 }
 
 const signatureLines = (sigs) => sigs.map((s) =>
@@ -286,7 +311,7 @@ async function settingsPage() {
   };
   const { keys } = await state.keys;
   return h('div', {},
-    h('p', {}, 'One item per line: ', h('code', {}, 'loglist <url>'), ', ', h('code', {}, 'cosigner <vkey>'), ', ',
+    h('p', {}, 'One item per line: ', h('code', {}, 'cosigners <url>'), ', ', h('code', {}, 'loglist <url>'), ', ', h('code', {}, 'cosigner <vkey>'), ', ',
       h('code', {}, 'cacert <url>'), ', ', h('code', {}, 'ca <url>'), ', ', h('code', {}, 'log <url>'), ', ',
       h('code', {}, 'mirror <url>'), ', ', h('code', {}, 'home logs'), '. Log list lines may be pasted directly. Saved in this browser.'),
     input,
@@ -296,9 +321,9 @@ async function settingsPage() {
     errorBox(state.errors),
     h('h2', {}, `Keys (${keys.length})`),
     h('table', { class: 'list' },
-      h('tr', {}, ['Name', 'Key ID', 'Type', 'Log origin', 'Source'].map((t) => h('th', {}, t))),
+      h('tr', {}, ['Name', 'Key ID', 'Type', 'Log origin', 'Source', 'Cosigners list'].map((t) => h('th', {}, t))),
       keys.map((k) => h('tr', {}, [k.name, k.id ?? '', { 1: 'Ed25519', 4: 'Ed25519 cosignature', 6: 'ML-DSA-44' }[k.type] ?? String(k.type),
-        k.origin ?? '', k.source ?? ''].map((c) => h('td', {}, c))))));
+        k.origin ?? '', k.source ?? '', k.listed ? status(k.listed === 'matches' ? 'matches key hash' : 'differs from key hash') : ''].map((c) => h('td', {}, c))))));
 }
 
 // ---- Routing -------------------------------------------------------------

@@ -2,6 +2,10 @@ name: pages
 on:
   push:
     branches: [main]
+  # Redeploy daily to pick up changes to the cosigners list.
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
 
 jobs:
   test:
@@ -19,6 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: mkdir _site && cp -r index.html style.css js _site/
+      # gstatic.com sends no CORS headers, so the page needs its own copy.
+      - run: curl -fsS -o _site/cosigners.json https://www.gstatic.com/mtcs/cosigners/v1/cosigners.json
       - uses: actions/upload-pages-artifact@v5
       - id: deploy
         uses: actions/deploy-pages@v5

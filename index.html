@@ -22,18 +22,21 @@
   enough to browse it; see js/config.js for the keywords.
 -->
 <script type="text/plain" id="default-config">
-# Log keys and origins
+# Issuers and mirrors. This is a copy of
+# https://www.gstatic.com/mtcs/cosigners/v1/cosigners.json, which a page on
+# another site cannot read directly; the deploy workflow fetches it.
+cosigners cosigners.json
+
+# Keys: the cosigners list has only key hashes
 loglist https://raw.githubusercontent.com/geomys/magnolia/main/staging/mirror.log-list.txt
 cacert https://testing-1.magnolia-ca.dev/ca.pem
 
 # Geomys staging mirror cosigner
 cosigner oid/1.3.6.1.4.1.66252.128.0+48393f19+Bq0wMP7Rj3SOgT76KZN3h+Mp1bW2bGOb4sMEiSD/2a1PZ4UHRX49PfGvUK0CZppyjL1Km523qDQYmTqblEoipGLRsr5SXRKDeB8MFMym1DCAc2AoYdpE2ua0G2P9sv7gNLFGEnBI3dcalY6ZrhGnYC1bqnC5QCVqgVqQX3wNf+eui48q4nXCKa6Pn8/pPEzSGx2GtiOztXdHr6B2J5A8nq+Kb4MHujIK5QOx1+7615oqKdcf79U6zJi8rJMF3ABXV4AAucBogdCiz9vq+otPsplLbNoPRhALFXDF1RqTPbgitVxXu8rjJ2d75u/QH7bJjhDLRyVe4umpebC1CseFjFhds1354ukTUPohcQZObvdbpicDS4oRZ7SN48yeAG9hm8Ar7OvTe1jPmuB4P0X7K7pUhXO5tt+BxxzrAoovWRs85Z54uaBHHy4b75MHk6yvQJOe+T+mRpUJ7x8x+2AjBEbl3UOrM2c8ovwDfEq/O6Cr9vrWkjNbjXePnyT8heqovoHg1jyFjJCoUQ0xoHAEzOSB95ZLoi5HE2VYUeCe3YgR1TgGdlScSL9z1Mqer9R7JD2hk8jAY4f/VFU6fjv/n8E1wPu65qT87Fg4xJibF3E0WzsWUmpevNszWy4TKXXOwZOJBmxsuMP5zTCmfgpXiEskCXy0h4pM3YycCREwaOEZbKYdedpiP6QalQvPDuejk79yIaMg2nz2isshk4hnenkBCtvka2akyCuAAVdck3O2/pm9uFdFBP/13N4b6Yp9pShKfD8ZOQGtqBeR7e2EEDSu71ozVMrTluaGIqpnsFJszSPMgQeKLLscNSkYiiF+ZEy2yGluzhf8/q2xBdUcC3OeiznaTTJzRJl/LA+Vd1kcA5fi1rEKDRny1RJsYivSLnsyP5YWD810ZRxZ5zJaDCMv2DQlTUECnmRCucqsQp3j1hSrzahdPbCRzv3SbN1h9gb/JDZgeNwAhbXytbEkVS/GNH9KMQtIz21cY73z0RNdxIQPBUmSCflo798pBz6gXdVgT6esjjClwmsRLX5njHUSshJcoZ0l1ZchegAzERw6J3dtO5hTG2sg6G+PDvk7FfF28bg5KPBChqNGy6uSA0sWIA7GGho/3dPxCxQw6nl6Wfs1SVGkOYKwjcJyLahoObhRkFOgJo02MyNuHdIE3h5YlPw2CBX0L7vCQovUPP5zK0G7DnXf72r99rIhwR46TjvZNRVHQ+HN3kGu/lUlCBdR1q6y4yWBuJGQ+9YAgp0uypvzMcgx2Kvs3DyBoJosoyMjTEICu5irZQWz6f2RiGW8k5GQTLTuycr21aXnJekHG+78UIo39wD1numMamGj/QyU2AOVvydOrQgYOORVyyEqGtKZH+Nllz4TUMN/GnQihijw/9h6cZrB7w0jZ/Aa1BhsjqtSxct035NjPXudPE8ed3VQfd9EXhZx2eQ/k6esocHIvSLNE8hlmD91VcCPvISbDraNYx3rfBVSQu7edL/A6GMTz9a/GMFL383Eg0cmYkqUIPet0maFcjyrIlceMdTwLuIyS+1+n/jnw/HSskMZxnoAthkACP37CFRK6W9KTaUXG+nOwQ/JqhjJHmzpOYo5Oa5F1hZq3SlMKEBZBLlzHV8HIVUZRqJ2OzB5LAmiMKl9UTiItwifkYup7daS5k+GhJICztE812XBJce2ER+6xEE3J3Tx6Rrh4mKLcGWkkzyb5wlHphogskQdpmPlHiBJ2RFns7LB8r7xApH3Paw=
 
-# Where to find logs
+# Not on the cosigners list yet
 ca https://log.mtc.stg.letsencrypt.org/44947.6.1
 ca https://log.mtc.stg.letsencrypt.org/44947.6.2
-ca https://testing-1.magnolia-ca.dev/log
-mirror https://witness.navigli.skylight.geomys.org/mirror
 </script>
 <script type="module" src="js/app.js"></script>
 </body>

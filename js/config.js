@@ -1,28 +1,30 @@
 // Configuration is line-oriented text, edited on the Settings page:
 //
+//   cosigners <url>   a list of issuers and mirrors (cosigners.json format)
 //   loglist <url>     a witness-network.org log list: log keys and origins
 //   cosigner <vkey>   a verifier key for a witness or mirror cosigner
 //   cacert <url>      a PEM Merkle Tree CA certificate, for its cosigner key
 //   ca <url>          a CA prefix URL; logs are at <url>/1, <url>/2, ...
 //   log <url>         a single log's prefix URL
-//   mirror <url>      a mirror's monitoring prefix; needs a log list
+//   mirror <url>      a mirror's monitoring prefix
 //   home logs         open the log list rather than the certificate viewer
 //
 // Log list lines (vkey, origin, ...) may also be given inline. URLs may be
 // relative to the page, so "ca ." works when served from a CA's prefix.
-import { unb64 } from './bytes.js';
-import { caKey, parseCert } from './mtcert.js';
+import { concat, hex, sha256, unb64, unhex } from './bytes.js';
+import { caKey, oidName, parseCert } from './mtcert.js';
 import { fetchCheckpoint, get, keyId, logNumber, mirrorPath, parseLogList, parseVkey } from './tlog.js';
 
 export function parseConfig(text, base) {
-  const cfg = { loglists: [], cacerts: [], cosigners: [], sources: [], inline: '', home: '', errors: [] };
+  const cfg = { directories: [], loglists: [], cacerts: [], cosigners: [], sources: [], inline: '', home: '', errors: [] };
   const url = (v) => new URL(v, base).href.replace(/\/+$/, '');
   for (const line of text.split('\n').map((l) => l.trim())) {
     if (!line || line.startsWith('#')) continue;
     const sp = line.indexOf(' ');
     const [k, v] = sp < 0 ? [line, ''] : [line.slice(0, sp), line.slice(sp + 1).trim()];
     try {
-      if (k === 'loglist') cfg.loglists.push(url(v));
+      if (k === 'cosigners') cfg.directories.push(url(v));
+      else if (k === 'loglist') cfg.loglists.push(url(v));
       else if (k === 'cacert') cfg.cacerts.push(url(v));
       else if (k === 'cosigner') cfg.cosigners.push({ ...parseVkey(v), source: 'settings' });
       else if (k === 'ca' || k === 'log' || k === 'mirror') cfg.sources.push({ kind: k, url: url(v) });
@@ -44,11 +46,35 @@ export function pemBlocks(text) {
   return out;
 }
 
-// Fetches log lists and CA certificates. Returns the known logs and all keys.
-async function loadKeys(cfg, errors) {
+// The issuers and mirrors of a cosigners.json document, in the format of
+// https://www.gstatic.com/mtcs/cosigners/v1/cosigners.json.
+export function parseCosigners(doc, source) {
+  const entry = (c) => ({ url: c.base_url.replace(/\/+$/, ''), id: c.base_id, name: c.friendly_name, keyHash: c.key_sha256, source });
+  return {
+    issuers: (doc.issuers ?? []).map((c) => ({ ...entry(c), min: c.min_log_number ?? 1 })),
+    mirrors: (doc.mirrors ?? []).map(entry),
+  };
+}
+
+// SHA-256 of an ML-DSA-44 key's SubjectPublicKeyInfo, as in key_sha256.
+const ML_DSA_44_SPKI = unhex('30820532300b06096086480165030403110382052100');
+const spkiHash = async (key) => hex(await sha256(concat(ML_DSA_44_SPKI, key)));
+
+// Fetches everything that says who exists: cosigners lists, log lists and CA
+// certificates. Returns { issuers, mirrors, logs, known, keys }, where known
+// is the log list entries and keys is every verification key.
+async function loadDirectory(cfg, errors) {
   const known = parseLogList(cfg.inline, 'settings');
   const keys = [...cfg.cosigners];
+  const listed = { issuers: [], mirrors: [] };
   await Promise.all([
+    ...cfg.directories.map(async (u) => {
+      try {
+        const d = parseCosigners(JSON.parse(await get(u, 'text')), u);
+        listed.issuers.push(...d.issuers);
+        listed.mirrors.push(...d.mirrors);
+      } catch (e) { errors.push(e.message); }
+    }),
     ...cfg.loglists.map(async (u) => {
       try { known.push(...parseLogList(await get(u, 'text'), u)); } catch (e) { errors.push(e.message); }
     }),
@@ -61,68 +87,98 @@ async function loadKeys(cfg, errors) {
       } catch (e) { errors.push(`${u}: ${e.message}`); }
     }),
   ]);
-  return { known, keys: [...keys, ...known] };
-}
 
-// Finds the logs served by the configured sources. Returns
-// { logs: [{ url, via, checkpoint }], errors: [Error] }.
-async function discover(cfg, known) {
-  const errors = [];
-  const limited = (e) => { if (e.retryAt) errors.push(e); };
-  const found = await Promise.all(cfg.sources.map(async ({ kind, url }) => {
-    const logs = [];
-    const add = async (u) => logs.push({ url: u, via: kind, checkpoint: await fetchCheckpoint(u) });
-    try {
-      if (kind === 'log') {
-        await add(url);
-      } else if (kind === 'ca') {
-        for (let n = 1; ; n++) {
-          try { await add(`${url}/${n}`); } catch (e) { if (n === 1) throw e; limited(e); break; }
-        }
-      } else {
-        await Promise.all(known.map(async (k) => {
-          try { await add(`${url}/${await mirrorPath(k.origin)}`); } catch (e) { limited(e); /* else not mirrored */ }
-        }));
-        logs.sort((a, b) => a.checkpoint.origin.localeCompare(b.checkpoint.origin, undefined, { numeric: true }));
-      }
-    } catch (e) {
-      errors.push(e);
+  // Listed entries first, then any from the settings that are not listed.
+  const merge = (list, kind) => {
+    for (const { url } of cfg.sources.filter((s) => s.kind === kind)) {
+      if (!list.some((x) => x.url === url)) list.push({ url, name: new URL(url).host, source: 'settings' });
     }
-    return logs;
-  }));
-  return { logs: found.flat(), errors };
+    return list;
+  };
+  const dir = {
+    issuers: merge(listed.issuers, 'ca'),
+    mirrors: merge(listed.mirrors, 'mirror'),
+    logs: cfg.sources.filter((s) => s.kind === 'log'),
+    known,
+    keys: [...keys, ...known],
+  };
+
+  // Compare each key with the hash the cosigners list gives for its owner.
+  const hashes = new Map([...dir.issuers, ...dir.mirrors].filter((c) => c.id).map((c) => [oidName(c.id), c.keyHash]));
+  for (const k of dir.keys) {
+    if (k.type === 6 && hashes.has(k.name)) k.listed = (await spkiHash(k.key)) === hashes.get(k.name) ? 'matches' : 'differs';
+  }
+  return dir;
 }
 
-// The configured logs that serve `origin`. Unlike discover, this fetches at
-// most one checkpoint per source.
-async function locate(cfg, origin) {
+// Finds the logs: one row per log origin, with the issuer's own copy if we
+// have a URL for it. Returns { rows: [{ origin, name, url, checkpoint, error }],
+// errors }. Logs known only from a log list have no url.
+async function discover(dir) {
+  const rows = new Map();
+  const errors = [];
+  const row = (origin) => rows.get(origin) ?? rows.set(origin, { origin }).get(origin);
+  for (const k of dir.known) row(k.origin);
+  await Promise.all([
+    ...dir.issuers.map(async (ca) => {
+      const first = ca.min ?? 1;
+      for (let n = first; ; n++) {
+        const url = `${ca.url}/${n}`;
+        const name = ca.id ? `${ca.name}, log ${n}` : '';
+        try {
+          const checkpoint = await fetchCheckpoint(url);
+          Object.assign(row(checkpoint.origin), { name, url, checkpoint });
+        } catch (error) {
+          // A listed issuer's first log is shown even if we cannot reach it.
+          if (n === first && ca.id) Object.assign(row(`${oidName(ca.id)}.0.${n}`), { name, url, error });
+          else if (n === first || error.retryAt) errors.push(error);
+          break;
+        }
+      }
+    }),
+    ...dir.logs.map(async ({ url }) => {
+      try {
+        const checkpoint = await fetchCheckpoint(url);
+        Object.assign(row(checkpoint.origin), { url, checkpoint });
+      } catch (error) { errors.push(error); }
+    }),
+  ]);
+  const sorted = [...rows.values()].sort((a, b) => a.origin.localeCompare(b.origin, undefined, { numeric: true }));
+  return { rows: sorted, errors };
+}
+
+// Every configured place that serves `origin`: [{ url, name, checkpoint }].
+// Fetches at most one checkpoint per issuer, log and mirror.
+async function locate(dir, origin) {
   const n = logNumber(origin);
-  const found = await Promise.all(cfg.sources.map(async ({ kind, url }) => {
-    if (kind === 'ca' && n == null) return null;
-    const u = kind === 'log' ? url : kind === 'ca' ? `${url}/${n}` : `${url}/${await mirrorPath(origin)}`;
+  const candidates = [
+    ...dir.issuers.filter((ca) => n != null && (!ca.id || origin === `${oidName(ca.id)}.0.${n}`)).map((ca) => ({ url: `${ca.url}/${n}`, name: ca.name })),
+    ...dir.logs.map(({ url }) => ({ url, name: '' })),
+    ...await Promise.all(dir.mirrors.map(async (m) => ({ url: `${m.url}/${await mirrorPath(origin)}`, name: m.name }))),
+  ];
+  const found = await Promise.all(candidates.map(async (c) => {
     try {
-      const checkpoint = await fetchCheckpoint(u);
-      return checkpoint.origin === origin ? { url: u, via: kind, checkpoint } : null;
-    } catch (e) {
-      if (e.retryAt) throw e;
+      const checkpoint = await fetchCheckpoint(c.url);
+      return checkpoint.origin === origin ? { ...c, checkpoint } : null;
+    } catch {
       return null;
     }
   }));
   return found.filter(Boolean);
 }
 
-// Starts loading keys. `keys` is a promise; `logs` is a promise that starts
-// discovery when first read, and again after resetLogs(); `errors` fills as
-// the keys load.
+// Starts loading. `keys` is a promise for the directory (issuers, mirrors,
+// logs, known, keys); `logs` is a promise that starts discovery when first
+// read, and again after resetLogs(); `errors` fills as the directory loads.
 export function load(text, base) {
   const cfg = parseConfig(text, base);
   const errors = [...cfg.errors];
-  const keys = loadKeys(cfg, errors);
+  const keys = loadDirectory(cfg, errors);
   let logs;
   return {
     cfg, errors, keys,
-    get logs() { return (logs ??= keys.then(({ known }) => discover(cfg, known))); },
+    get logs() { return (logs ??= keys.then(discover)); },
     resetLogs() { logs = undefined; },
-    locate: (origin) => locate(cfg, origin),
+    locate: async (origin) => locate(await keys, origin),
   };
 }
