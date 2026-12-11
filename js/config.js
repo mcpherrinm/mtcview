@@ -64,8 +64,11 @@ async function loadKeys(cfg, errors) {
   return { known, keys: [...keys, ...known] };
 }
 
-// Finds the logs served by the configured sources: [{ url, via, checkpoint }].
-async function discover(cfg, known, errors) {
+// Finds the logs served by the configured sources. Returns
+// { logs: [{ url, via, checkpoint }], errors: [Error] }.
+async function discover(cfg, known) {
+  const errors = [];
+  const limited = (e) => { if (e.retryAt) errors.push(e); };
   const found = await Promise.all(cfg.sources.map(async ({ kind, url }) => {
     const logs = [];
     const add = async (u) => logs.push({ url: u, via: kind, checkpoint: await fetchCheckpoint(u) });
@@ -74,20 +77,20 @@ async function discover(cfg, known, errors) {
         await add(url);
       } else if (kind === 'ca') {
         for (let n = 1; ; n++) {
-          try { await add(`${url}/${n}`); } catch (e) { if (n === 1) throw e; break; }
+          try { await add(`${url}/${n}`); } catch (e) { if (n === 1) throw e; limited(e); break; }
         }
       } else {
         await Promise.all(known.map(async (k) => {
-          try { await add(`${url}/${await mirrorPath(k.origin)}`); } catch { /* not mirrored */ }
+          try { await add(`${url}/${await mirrorPath(k.origin)}`); } catch (e) { limited(e); /* else not mirrored */ }
         }));
         logs.sort((a, b) => a.checkpoint.origin.localeCompare(b.checkpoint.origin, undefined, { numeric: true }));
       }
     } catch (e) {
-      errors.push(`${kind} ${url}: ${e.message}`);
+      errors.push(e);
     }
     return logs;
   }));
-  return found.flat();
+  return { logs: found.flat(), errors };
 }
 
 // The configured logs that serve `origin`. Unlike discover, this fetches at
@@ -100,7 +103,8 @@ async function locate(cfg, origin) {
     try {
       const checkpoint = await fetchCheckpoint(u);
       return checkpoint.origin === origin ? { url: u, via: kind, checkpoint } : null;
-    } catch {
+    } catch (e) {
+      if (e.retryAt) throw e;
       return null;
     }
   }));
@@ -108,7 +112,8 @@ async function locate(cfg, origin) {
 }
 
 // Starts loading keys. `keys` is a promise; `logs` is a promise that starts
-// discovery when first read; `errors` fills as they run.
+// discovery when first read, and again after resetLogs(); `errors` fills as
+// the keys load.
 export function load(text, base) {
   const cfg = parseConfig(text, base);
   const errors = [...cfg.errors];
@@ -116,7 +121,8 @@ export function load(text, base) {
   let logs;
   return {
     cfg, errors, keys,
-    get logs() { return (logs ??= keys.then(({ known }) => discover(cfg, known, errors))); },
+    get logs() { return (logs ??= keys.then(({ known }) => discover(cfg, known))); },
+    resetLogs() { logs = undefined; },
     locate: (origin) => locate(cfg, origin),
   };
 }

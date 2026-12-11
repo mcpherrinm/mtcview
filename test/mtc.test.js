@@ -136,3 +136,11 @@ test('persistent cache evicts the oldest entries', async () => {
   assert.equal(await store.read('origin big'), null);
   delete globalThis.caches;
 });
+
+test('Retry-After parsing', async () => {
+  const { retryTime } = await import('../js/tlog.js');
+  assert.equal(retryTime('30', 1000), 31000);
+  assert.equal(retryTime('Wed, 21 Oct 2026 07:28:00 GMT'), Date.UTC(2026, 9, 21, 7, 28));
+  assert.equal(retryTime(null), null);
+  assert.equal(retryTime('soon'), null);
+});

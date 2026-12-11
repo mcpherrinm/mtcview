@@ -18,11 +18,34 @@ export function status(s) {
   return h('span', { class: cls }, s);
 }
 
-// A placeholder that fills in when the promise settles.
-export function later(promise) {
-  const e = h('span', { class: 'unk' }, '…');
-  promise.then((v) => e.replaceWith(...[v].flat()), (err) => e.replaceWith(status(`error: ${err.message}`)));
+// An error message. For a rate-limited request (err.retryAt is set) it counts
+// down and then calls retry, unless it has been removed from the page.
+export function errorView(err, retry) {
+  const e = h('span', {}, status(`error: ${err.message}`));
+  if (!err.retryAt || !retry) return e;
+  const note = h('span', { class: 'unk' });
+  e.append(' ', note);
+  const said = err.retryAfter ? `Retry-After: ${err.retryAfter}.` : 'No Retry-After header visible.';
+  const tick = (first) => {
+    if (!first && !e.isConnected) return;
+    const left = Math.ceil((err.retryAt - Date.now()) / 1000);
+    if (left <= 0) { retry(); return; }
+    note.textContent = `${said} Retrying in ${left} s.`;
+    setTimeout(tick, 1000);
+  };
+  tick(true);
   return e;
+}
+
+// A placeholder that fills in when make()'s promise settles. A rate-limited
+// failure calls make() again when its retry time comes.
+export function later(make) {
+  const slot = h('div', { class: 'unk' }, '…');
+  const run = () => make().then(
+    (v) => { slot.className = ''; slot.replaceChildren(...[v].flat()); },
+    (err) => { slot.className = ''; slot.replaceChildren(errorView(err, () => { slot.replaceChildren('…'); run(); })); });
+  run();
+  return slot;
 }
 
 // sections: [{ title, rows: [[label, value]] }]; a value is text, an element, or a list of them.

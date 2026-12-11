@@ -83,21 +83,41 @@ export async function verifyCheckpoint(cp, keys) {
   return out;
 }
 
-// Responses, including failures, are reused for a minute.
+// Responses, including failures, are reused for a minute. A rate-limited
+// (429) failure is reused until its retry time instead.
 const cache = new Map();
 const CACHE_MS = 60_000;
 
 export function get(url, as = 'bytes') {
   const key = `${as} ${url}`;
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.time < CACHE_MS) return hit.promise;
-  const promise = (async () => {
+  if (hit && Date.now() < hit.until) return hit.promise;
+  const entry = { until: Date.now() + CACHE_MS };
+  entry.promise = (async () => {
     const r = await fetch(url);
-    if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+    if (!r.ok) {
+      // The body often says why, e.g. a rate limiter's instructions.
+      const body = (await r.text().catch(() => '')).trim().slice(0, 200);
+      const e = new Error(`${url}: HTTP ${r.status}${body && !body.startsWith('<') ? ` (${body})` : ''}`);
+      if (r.status === 429) {
+        // Readable cross-origin only if the server exposes the header.
+        e.retryAfter = r.headers.get('retry-after');
+        e.retryAt = retryTime(e.retryAfter) ?? Date.now() + CACHE_MS;
+        entry.until = e.retryAt;
+      }
+      throw e;
+    }
     return as === 'text' ? r.text() : new Uint8Array(await r.arrayBuffer());
   })();
-  cache.set(key, { time: Date.now(), promise });
-  return promise;
+  cache.set(key, entry);
+  return entry.promise;
+}
+
+// A Retry-After value (seconds or an HTTP date) as a time in ms, or null.
+export function retryTime(header, now = Date.now()) {
+  if (!header) return null;
+  const t = /^\d+$/.test(header.trim()) ? now + Number(header) * 1000 : Date.parse(header);
+  return Number.isNaN(t) ? null : t;
 }
 
 export const fetchCheckpoint = async (prefix) => parseCheckpoint(await get(`${prefix}/checkpoint`, 'text'));
