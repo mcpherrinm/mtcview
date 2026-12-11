@@ -258,8 +258,11 @@ async function logPage(url, params) {
 
   const landmarks = () => get(`${url}/landmarks`, 'text').then((t) => {
     const lm = parseLandmarks(t);
-    return h('table', {}, lm.map((l) => h('tr', {}, h('td', {}, `#${l.number}`), h('td', {}, `tree size ${l.size}`),
+    const table = h('table', {}, lm.map((l) => h('tr', {}, h('td', {}, `#${l.number}`), h('td', {}, `tree size ${l.size}`),
       h('td', {}, l.size ? `expires ${isoTime(l.expiry)}${l.expiry < new Date() ? ' (expired)' : ''}` : ''))));
+    if (lm.length <= 2) return table;
+    const brief = (l) => `#${l.number} (tree size ${l.size})`;
+    return h('details', {}, h('summary', {}, `${brief(lm[0])} to ${brief(lm.at(-1))}, ${lm.length - 2} in between`), table);
   }, (e) => {
     if (e.retryAt) throw e;
     return h('span', { class: 'unk' }, 'none published');
