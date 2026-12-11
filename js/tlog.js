@@ -96,7 +96,9 @@ export function get(url, as = 'bytes') {
   entry.promise = (async () => {
     const r = await fetch(url);
     if (!r.ok) {
-      const e = new Error(`${url}: HTTP ${r.status}`);
+      // The body often says why, e.g. a rate limiter's instructions.
+      const body = (await r.text().catch(() => '')).trim().slice(0, 200);
+      const e = new Error(`${url}: HTTP ${r.status}${body && !body.startsWith('<') ? ` (${body})` : ''}`);
       if (r.status === 429) {
         // Readable cross-origin only if the server exposes the header.
         e.retryAfter = r.headers.get('retry-after');
