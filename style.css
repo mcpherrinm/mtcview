@@ -55,6 +55,7 @@ table.list td { border-bottom: 1px solid var(--line); font-family: var(--mono); 
 table.matrix { width: auto; }
 table.matrix td { white-space: nowrap; }
 table.matrix th { vertical-align: bottom; }
+table.matrix .stale { opacity: .45; }
 table.matrix th.mirror { max-width: 7em; font-weight: normal; font-size: 11px; }
 @media (max-width: 1000px) {
   .panes { grid-template-columns: minmax(0, 1fr); }

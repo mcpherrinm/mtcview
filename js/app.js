@@ -209,55 +209,104 @@ async function mirrorCopies(mirror, rows) {
   return [first, ...await Promise.all(rows.slice(1).map((r) => mirrorCopy(mirror, r)))];
 }
 
+// The last Logs page shown, kept so the next visit can draw at once:
+// { rows: [{ origin, name, url, size }], mirrors: [{ url, name, cells: { origin: { url, size } } }] }
+const LOGS_KEY = 'mtcview.logs';
+
+function savedLogs() {
+  try {
+    return JSON.parse(localStorage.getItem(LOGS_KEY)) ?? { rows: [], mirrors: [] };
+  } catch {
+    return { rows: [], mirrors: [] };
+  }
+}
+
 // One row per log, with the issuer's own copy and then a column per mirror.
-// A mirror's column is added when it has answered. Mirrors that returned no
-// log at all are listed underneath instead.
-async function logsPage() {
-  const { rows, errors } = await state.logs;
-  const { keys, mirrors } = await state.keys;
-  // Retry discovery once the last rate limit has passed.
-  const last = errors.reduce((a, e) => ((e.retryAt ?? 0) > (a?.retryAt ?? 0) ? e : a), null);
+// What was shown last time is drawn first, greyed out, and replaced as the
+// issuers and then each mirror answer. Mirrors that turn out to have no log
+// at all are listed underneath instead of getting a column.
+function logsPage() {
+  const box = h('div');
+  const saved = savedLogs();
+  // rows: [{ origin, name, url, size, checkpoint, error, stale }]
+  // mirrors: [{ url, name, stale, cells: { origin: { url, size, checkpoint, error } } }]
+  const model = {
+    rows: saved.rows.map((r) => ({ ...r, stale: true })),
+    mirrors: saved.mirrors.map((m) => ({ ...m, stale: true })),
+    errors: [],
+    keys: [],
+  };
   const retry = () => { state.resetLogs(); render(); };
-  const cell = (copy, ahead) => (copy?.checkpoint ? sizeCell(copy.url, copy.checkpoint, keys, ahead) : copy?.error ? failedCell(copy.error) : '');
 
-  const head = h('tr', {}, h('th', {}, 'Log'), h('th', {}, 'Issuer'));
-  const body = rows.map((r) => h('tr', {},
-    h('td', {}, r.checkpoint ? h('a', { href: logLink(r.url) }, r.origin) : r.origin,
-      r.name ? h('div', { class: 'unk' }, r.name) : null,
-      r.url ? h('div', { class: 'unk' }, r.url) : null),
-    h('td', {}, cell(r))));
-  const empty = h('table', { class: 'list matrix' });
-  const emptySection = h('div', { hidden: '' }, h('h2', {}, 'Mirrors with no logs'), empty);
-  const waiting = h('p', { class: 'unk' });
-  const pending = new Set(mirrors);
-  const progress = () => { waiting.textContent = pending.size ? `Waiting for ${[...pending].map((m) => m.name).join(', ')}…` : ''; };
-  progress();
+  const cell = (c, stale, ahead) => {
+    if (c?.checkpoint) return sizeCell(c.url, c.checkpoint, model.keys, ahead);
+    if (c?.size != null) return h('a', { href: logLink(c.url) }, String(c.size));
+    return c?.error && !stale ? failedCell(c.error) : '';
+  };
+  const td = (stale, ...kids) => h('td', { class: stale ? 'stale' : null }, kids);
 
-  const shown = [];
-  mirrors.forEach(async (mirror, index) => {
-    const copies = await mirrorCopies(mirror, rows);
-    if (copies.some((x) => x?.checkpoint)) {
-      // Keep columns in the mirrors' listed order.
-      const at = shown.filter((i) => i < index).length + 2;
-      shown.push(index);
-      head.insertBefore(h('th', { class: 'mirror', title: mirror.url }, mirror.name), head.children[at] ?? null);
-      body.forEach((tr, i) => tr.insertBefore(h('td', {}, cell(copies[i], rows[i].checkpoint?.size)), tr.children[at] ?? null));
-    } else {
-      emptySection.hidden = false;
-      empty.append(h('tr', {}, h('td', {}, mirror.name), h('td', {}, mirror.url),
-        h('td', {}, copies.find((x) => x?.error)?.error.message.replace(/^\S+: /, '') ?? '')));
+  function draw() {
+    const { rows, mirrors, errors } = model;
+    const has = (m) => Object.values(m.cells ?? {}).some((c) => c.size != null);
+    const shown = mirrors.filter(has);
+    const empty = mirrors.filter((m) => !m.stale && !has(m));
+    const waiting = mirrors.filter((m) => m.stale).map((m) => m.name);
+    // Retry discovery once the last rate limit has passed.
+    const last = errors.reduce((a, e) => ((e.retryAt ?? 0) > (a?.retryAt ?? 0) ? e : a), null);
+    box.replaceChildren(h('div', {},
+      errorBox(state.errors),
+      errors.map((e) => h('div', {}, errorView(e, e === last ? retry : null))),
+      h('table', { class: 'list matrix' },
+        h('tr', {}, h('th', {}, 'Log'), h('th', {}, 'Issuer'),
+          shown.map((m) => h('th', { class: `mirror${m.stale ? ' stale' : ''}`, title: m.url }, m.name))),
+        rows.map((r) => h('tr', {},
+          td(r.stale, r.size != null ? h('a', { href: logLink(r.url) }, r.origin) : r.origin,
+            r.name ? h('div', { class: 'unk' }, r.name) : null,
+            r.url ? h('div', { class: 'unk' }, r.url) : null),
+          td(r.stale, cell(r, r.stale)),
+          shown.map((m) => td(m.stale, cell(m.cells[r.origin], m.stale, r.checkpoint?.size)))))),
+      model.loaded && !rows.length ? h('p', { class: 'unk' }, 'No logs found.') : null,
+      waiting.length || !model.loaded ? h('p', { class: 'unk' }, `Waiting for ${model.loaded ? waiting.join(', ') : 'issuers'}…`) : null,
+      empty.length ? [
+        h('h2', {}, 'Mirrors with no logs'),
+        h('table', { class: 'list matrix' }, empty.map((m) => h('tr', {}, h('td', {}, m.name), h('td', {}, m.url),
+          h('td', {}, Object.values(m.cells).find((c) => c.error)?.error.message.replace(/^\S+: /, '') ?? '')))),
+      ] : null));
+  }
+
+  function save() {
+    const cells = (m) => Object.fromEntries(Object.entries(m.cells ?? {}).filter(([, c]) => c.size != null).map(([o, c]) => [o, { url: c.url, size: c.size }]));
+    try {
+      localStorage.setItem(LOGS_KEY, JSON.stringify({
+        rows: model.rows.map(({ origin, name, url, size }) => ({ origin, name, url, size })),
+        mirrors: model.mirrors.map((m) => ({ url: m.url, name: m.name, cells: cells(m) })),
+      }));
+    } catch {
+      // no storage: the next visit just starts empty
     }
-    pending.delete(mirror);
-    progress();
-  });
+  }
 
-  return h('div', {},
-    errorBox(state.errors),
-    errors.map((e) => h('div', {}, errorView(e, e === last ? retry : null))),
-    h('table', { class: 'list matrix' }, head, body),
-    rows.length ? null : h('p', { class: 'unk' }, 'No logs found.'),
-    waiting,
-    emptySection);
+  (async () => {
+    const { rows, errors } = await state.logs;
+    const { keys, mirrors } = await state.keys;
+    Object.assign(model, { keys, errors, loaded: true });
+    model.rows = rows.map((r) => ({ ...r, size: r.checkpoint?.size }));
+    // Keep each mirror's saved column until that mirror answers.
+    model.mirrors = mirrors.map((m) => ({ url: m.url, name: m.name, stale: true, cells: saved.mirrors.find((x) => x.url === m.url)?.cells ?? {} }));
+    draw();
+    save();
+    mirrors.forEach(async (mirror, i) => {
+      const copies = await mirrorCopies(mirror, rows);
+      const cells = {};
+      rows.forEach((r, j) => { if (copies[j]) cells[r.origin] = { ...copies[j], size: copies[j].checkpoint?.size }; });
+      model.mirrors[i] = { url: mirror.url, name: mirror.name, stale: false, cells };
+      draw();
+      save();
+    });
+  })().catch((e) => box.replaceChildren(errorView(e, retry)));
+
+  draw();
+  return box;
 }
 
 const signatureLines = (sigs) => sigs.map((s) =>
@@ -377,7 +426,7 @@ async function render() {
   let page;
   try {
     if (p.has('log')) page = p.has('entry') ? await entryPage(p.get('log'), Number(p.get('entry'))) : await logPage(p.get('log'), p);
-    else if (p.has('logs') || (!location.hash.slice(1) && state.cfg.home === 'logs')) page = await logsPage();
+    else if (p.has('logs') || (!location.hash.slice(1) && state.cfg.home === 'logs')) page = logsPage();
     else if (p.has('settings')) page = await settingsPage();
     else page = certPage();
   } catch (e) {
