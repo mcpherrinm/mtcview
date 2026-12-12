@@ -87,6 +87,7 @@ export async function verifyCheckpoint(cp, keys) {
 // (429) failure is reused until its retry time instead.
 const cache = new Map();
 const CACHE_MS = 60_000;
+const TIMEOUT_MS = 10_000;
 
 export function get(url, as = 'bytes') {
   const key = `${as} ${url}`;
@@ -94,8 +95,8 @@ export function get(url, as = 'bytes') {
   if (hit && Date.now() < hit.until) return hit.promise;
   const entry = { until: Date.now() + CACHE_MS };
   entry.promise = (async () => {
-    const r = await fetch(url).catch(() => {
-      throw new Error(`${url}: request failed (unreachable, or no CORS headers)`);
+    const r = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) }).catch((e) => {
+      throw new Error(`${url}: ${e.name === 'TimeoutError' ? `no answer in ${TIMEOUT_MS / 1000} s` : 'request failed (unreachable, or no CORS headers)'}`);
     });
     if (!r.ok) {
       // The body often says why, e.g. a rate limiter's instructions.

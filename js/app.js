@@ -200,38 +200,64 @@ async function mirrorCopy(mirror, row) {
   }
 }
 
+// A mirror's copy of every row's log. If the first request cannot reach the
+// mirror at all (as opposed to an HTTP error), the rest are not sent.
+async function mirrorCopies(mirror, rows) {
+  if (!rows.length) return [];
+  const first = await mirrorCopy(mirror, rows[0]);
+  if (first?.error && !first.error.status) return rows.map(() => first);
+  return [first, ...await Promise.all(rows.slice(1).map((r) => mirrorCopy(mirror, r)))];
+}
+
 // One row per log, with the issuer's own copy and then a column per mirror.
-// Mirrors that returned no log at all are listed underneath instead.
+// A mirror's column is added when it has answered. Mirrors that returned no
+// log at all are listed underneath instead.
 async function logsPage() {
   const { rows, errors } = await state.logs;
   const { keys, mirrors } = await state.keys;
-  const copies = await Promise.all(mirrors.map((m) => Promise.all(rows.map((r) => mirrorCopy(m, r)))));
-  const columns = mirrors.map((mirror, i) => ({ mirror, copies: copies[i] }));
-  const shown = columns.filter((c) => c.copies.some((x) => x?.checkpoint));
-  const empty = columns.filter((c) => !shown.includes(c));
   // Retry discovery once the last rate limit has passed.
   const last = errors.reduce((a, e) => ((e.retryAt ?? 0) > (a?.retryAt ?? 0) ? e : a), null);
   const retry = () => { state.resetLogs(); render(); };
   const cell = (copy, ahead) => (copy?.checkpoint ? sizeCell(copy.url, copy.checkpoint, keys, ahead) : copy?.error ? failedCell(copy.error) : '');
+
+  const head = h('tr', {}, h('th', {}, 'Log'), h('th', {}, 'Issuer'));
+  const body = rows.map((r) => h('tr', {},
+    h('td', {}, r.checkpoint ? h('a', { href: logLink(r.url) }, r.origin) : r.origin,
+      r.name ? h('div', { class: 'unk' }, r.name) : null,
+      r.url ? h('div', { class: 'unk' }, r.url) : null),
+    h('td', {}, cell(r))));
+  const empty = h('table', { class: 'list matrix' });
+  const emptySection = h('div', { hidden: '' }, h('h2', {}, 'Mirrors with no logs'), empty);
+  const waiting = h('p', { class: 'unk' });
+  const pending = new Set(mirrors);
+  const progress = () => { waiting.textContent = pending.size ? `Waiting for ${[...pending].map((m) => m.name).join(', ')}…` : ''; };
+  progress();
+
+  const shown = [];
+  mirrors.forEach(async (mirror, index) => {
+    const copies = await mirrorCopies(mirror, rows);
+    if (copies.some((x) => x?.checkpoint)) {
+      // Keep columns in the mirrors' listed order.
+      const at = shown.filter((i) => i < index).length + 2;
+      shown.push(index);
+      head.insertBefore(h('th', { class: 'mirror', title: mirror.url }, mirror.name), head.children[at] ?? null);
+      body.forEach((tr, i) => tr.insertBefore(h('td', {}, cell(copies[i], rows[i].checkpoint?.size)), tr.children[at] ?? null));
+    } else {
+      emptySection.hidden = false;
+      empty.append(h('tr', {}, h('td', {}, mirror.name), h('td', {}, mirror.url),
+        h('td', {}, copies.find((x) => x?.error)?.error.message.replace(/^\S+: /, '') ?? '')));
+    }
+    pending.delete(mirror);
+    progress();
+  });
+
   return h('div', {},
     errorBox(state.errors),
     errors.map((e) => h('div', {}, errorView(e, e === last ? retry : null))),
-    h('table', { class: 'list matrix' },
-      h('tr', {}, h('th', {}, 'Log'), h('th', {}, 'Issuer'),
-        shown.map((c) => h('th', { class: 'mirror', title: c.mirror.url }, c.mirror.name))),
-      rows.map((r, i) => h('tr', {},
-        h('td', {}, r.checkpoint ? h('a', { href: logLink(r.url) }, r.origin) : r.origin,
-          r.name ? h('div', { class: 'unk' }, r.name) : null,
-          r.url ? h('div', { class: 'unk' }, r.url) : null),
-        h('td', {}, cell(r)),
-        shown.map((c) => h('td', {}, cell(c.copies[i], r.checkpoint?.size)))))),
+    h('table', { class: 'list matrix' }, head, body),
     rows.length ? null : h('p', { class: 'unk' }, 'No logs found.'),
-    empty.length ? [
-      h('h2', {}, 'Mirrors with no logs'),
-      h('table', { class: 'list matrix' }, empty.map((c) => h('tr', {},
-        h('td', {}, c.mirror.name), h('td', {}, c.mirror.url),
-        h('td', {}, c.copies.find((x) => x?.error)?.error.message.replace(/^\S+: /, '') ?? '')))),
-    ] : null);
+    waiting,
+    emptySection);
 }
 
 const signatureLines = (sigs) => sigs.map((s) =>
