@@ -3,7 +3,7 @@ import { load, pemBlocks } from './config.js';
 import { isoTime, raw } from './der.js';
 import { caKey, leafHash, parseCert, parseEntry, parseTbsEntry, verifyCert } from './mtcert.js';
 import { oidLabel } from './oids.js';
-import { TILE_WIDTH, fetchCheckpoint, fetchEntries, fetchLeafHash, get, logNumber, mirrorPath, parseLandmarks, verifyCheckpoint } from './tlog.js';
+import { TILE_WIDTH, fetchCheckpoint, fetchEntries, fetchLeafHash, get, logNumber, mirrorPath, parseLandmarks, tilePath, verifyCheckpoint } from './tlog.js';
 import { errorView, h, later, status, viewer } from './viewer.js';
 
 const main = document.getElementById('main');
@@ -349,6 +349,7 @@ async function logPage(url, params) {
       list.map((b, i) => entryRow(url, page * TILE_WIDTH + i, b)))));
 
   const goto = h('input', { type: 'number', min: 0, max: cp.size - 1, placeholder: 'index' });
+  const tileUrl = cp.size === 0 ? null : `${url}/${tilePath('entries', page, cp.size)}`;
   return h('div', {},
     h('h1', {}, cp.origin),
     h('table', { class: 'kv' },
@@ -358,10 +359,12 @@ async function logPage(url, params) {
       h('tr', {}, h('th', {}, 'Signatures'), h('td', {}, later(() => verifyCheckpoint(cp, keys).then(signatureLines)))),
       h('tr', {}, h('th', {}, 'Landmarks'), h('td', {}, later(landmarks)))),
     h('h2', {}, 'Entries'),
-    h('form', { class: 'bar', onsubmit: (e) => { e.preventDefault(); if (goto.value) location.hash = entryLink(url, goto.value); } },
+    tileUrl ? h('div', { class: 'bar' }, h('span', { class: 'dim' }, 'Tile'), h('a', { class: 'mono', href: tileUrl }, tileUrl)) : null,
+    h('div', { class: 'bar' },
       page > 0 ? h('a', { href: logLink(url, page - 1) }, '‹ older') : null,
       h('span', {}, `${page * TILE_WIDTH}–${Math.min(cp.size, (page + 1) * TILE_WIDTH) - 1} of ${cp.size}`),
-      page < pages - 1 ? h('a', { href: logLink(url, page + 1) }, 'newer ›') : null,
+      page < pages - 1 ? h('a', { href: logLink(url, page + 1) }, 'newer ›') : null),
+    h('form', { class: 'bar', onsubmit: (e) => { e.preventDefault(); if (goto.value) location.hash = entryLink(url, goto.value); } },
       goto, h('button', {}, 'Go to entry')),
     entries);
 }
