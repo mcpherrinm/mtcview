@@ -159,4 +159,15 @@ test('cosigners list', async () => {
   const key = parseConfig(html.match(/id="default-config">([\s\S]*?)<\/script>/)[1], 'https://example.com/').cosigners[0];
   const spki = concat(Buffer.from('30820532300b06096086480165030403110382052100', 'hex'), key.key);
   assert.equal(hex(await sha256(spki)), mirror.keyHash);
+
+  // A key file gives the keys for those hashes; unlisted keys are dropped.
+  const { listedKeys, cosignerInfo } = await import('../js/config.js');
+  const pem = (der) => `-----BEGIN PUBLIC KEY-----\n${Buffer.from(der).toString('base64')}\n-----END PUBLIC KEY-----\n`;
+  const other = spki.slice();
+  other[100] ^= 1;
+  const found = await listedKeys(`# comment\n${pem(other)}${pem(spki)}`, [...dir.issuers, ...dir.mirrors], 'pem');
+  assert.deepEqual(found.map((k) => [k.name, k.id, k.type]), [[key.name, key.id, 6]]);
+  assert(eq(found[0].key, key.key));
+  assert.deepEqual(cosignerInfo(dir, key.name), { name: mirror.name, url: mirror.url, kind: 'mirror' });
+  assert.equal(cosignerInfo(dir, 'oid/1.3.6.1.4.1.1'), null);
 });

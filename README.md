@@ -23,6 +23,7 @@ the browser. The default is the `default-config` block in `index.html`; a
 | Line | Meaning |
 |---|---|
 | `cosigners <url>` | A list of issuers and mirrors in the format of [cosigners.json](https://www.gstatic.com/mtcs/cosigners/v1/cosigners.json) |
+| `cosignerkeys <url>` | PEM public keys for the cosigners list, in the format of [cosigners.pem](https://www.gstatic.com/mtcs/cosigners/v1/cosigners.pem); each key is matched to the entry with its hash |
 | `loglist <url>` | A [log list](https://witness-network.org/log-list-format/): log keys and origins |
 | `cosigner <vkey>` | A witness or mirror cosigner key |
 | `cacert <url>` | A PEM Merkle Tree CA certificate, for its cosigner key |
@@ -45,10 +46,12 @@ the cosigners list, from `ca` and `log` lines, and from log lists; mirrors come
 from the cosigners list and `mirror` lines.
 
 `gstatic.com` does not send CORS headers, so the page cannot read the cosigners
-list from there. The deploy workflow copies it to `cosigners.json` beside the
-page, daily. For local development, fetch a copy yourself:
+list or its keys from there. The deploy workflow copies them to `cosigners.json`
+and `cosigners.pem` beside the page, daily. For local development, fetch copies
+yourself:
 
-    curl -o cosigners.json https://www.gstatic.com/mtcs/cosigners/v1/cosigners.json
+    curl -O https://www.gstatic.com/mtcs/cosigners/v1/cosigners.json
+    curl -O https://www.gstatic.com/mtcs/cosigners/v1/cosigners.pem
 
 ## Development
 

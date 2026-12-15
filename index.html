@@ -24,10 +24,12 @@
 <script type="text/plain" id="default-config">
 # Issuers and mirrors. This is a copy of
 # https://www.gstatic.com/mtcs/cosigners/v1/cosigners.json, which a page on
-# another site cannot read directly; the deploy workflow fetches it.
+# another site cannot read directly; the deploy workflow fetches it, and
+# cosigners.pem beside it, which has the keys for the list's key hashes.
 cosigners cosigners.json
+cosignerkeys cosigners.pem
 
-# Keys: the cosigners list has only key hashes
+# More keys, for cosigners that are not on the list
 loglist https://raw.githubusercontent.com/geomys/magnolia/main/staging/mirror.log-list.txt
 cacert https://testing-1.magnolia-ca.dev/ca.pem
 

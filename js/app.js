@@ -1,5 +1,5 @@
 import { eq, hex, sha256, unb64, unhex } from './bytes.js';
-import { load, pemBlocks } from './config.js';
+import { cosignerInfo, load, pemBlocks } from './config.js';
 import { isoTime, raw } from './der.js';
 import { caKey, leafHash, parseCert, parseEntry, parseTbsEntry, verifyCert } from './mtcert.js';
 import { oidLabel } from './oids.js';
@@ -16,6 +16,12 @@ const entryLink = (url, index) => `#log=${encodeURIComponent(url)}&entry=${index
 const logLink = (url, page) => `#log=${encodeURIComponent(url)}${page == null ? '' : `&page=${page}`}`;
 const configText = () => localStorage.getItem(CONFIG_KEY) ?? defaultConfig;
 const errorBox = (errors) => (errors.length ? h('div', { class: 'bad' }, errors.map((e) => h('div', {}, e))) : null);
+
+// A cosigner's name, with who it is when the cosigners list says.
+function cosignerName(dir, name) {
+  const c = cosignerInfo(dir, name);
+  return c ? [`${name} `, h('span', { class: 'dim', title: c.url }, `${c.name} (${c.kind}, ${c.url}) `)] : `${name} `;
+}
 
 // ---- Summaries -----------------------------------------------------------
 
@@ -83,8 +89,8 @@ async function certSections(doc, extraKeys) {
     const { proof } = doc;
     const rows = [];
     try {
-      const { keys } = await state.keys;
-      const v = await verifyCert(doc, [...extraKeys, ...keys]);
+      const dir = await state.keys;
+      const v = await verifyCert(doc, [...extraKeys, ...dir.keys]);
       rows.push(
         ['Log', `${v.origin} (log number ${v.logNumber})`],
         ['Index', String(v.index)],
@@ -93,7 +99,7 @@ async function certSections(doc, extraKeys) {
         ['Entry hash', hex(v.entryHash)],
         ['Subtree hash', v.subtreeHash ? hex(v.subtreeHash) : status(`error: ${v.error}`)],
         ['Cosignatures', v.sigs.length
-          ? v.sigs.map((s) => [`${s.name} `, status(s.status)])
+          ? v.sigs.map((s) => h('div', {}, cosignerName(dir, s.name), status(s.status)))
           : 'none (landmark-relative: needs a trusted subtree)'],
         ['Log entry', later(() => findLogEntry(v))],
       );
@@ -309,8 +315,8 @@ function logsPage() {
   return box;
 }
 
-const signatureLines = (sigs) => sigs.map((s) =>
-  h('div', {}, `${s.name} `, status(s.status), s.time ? h('span', { class: 'unk' }, ` ${isoTime(s.time)}`) : null));
+const signatureLines = (dir, sigs) => sigs.map((s) =>
+  h('div', {}, cosignerName(dir, s.name), status(s.status), s.time ? h('span', { class: 'unk' }, ` ${isoTime(s.time)}`) : null));
 
 function entryRow(url, index, bytes) {
   let cells;
@@ -327,7 +333,8 @@ function entryRow(url, index, bytes) {
 
 async function logPage(url, params) {
   const cp = await fetchCheckpoint(url);
-  const { keys } = await state.keys;
+  const dir = await state.keys;
+  const { keys } = dir;
   const pages = Math.ceil(cp.size / TILE_WIDTH);
   const page = Math.min(Number(params.get('page') ?? pages - 1), pages - 1);
 
@@ -356,7 +363,7 @@ async function logPage(url, params) {
       h('tr', {}, h('th', {}, 'URL'), h('td', {}, url)),
       h('tr', {}, h('th', {}, 'Tree size'), h('td', {}, String(cp.size))),
       h('tr', {}, h('th', {}, 'Root hash'), h('td', {}, hex(cp.hash))),
-      h('tr', {}, h('th', {}, 'Signatures'), h('td', {}, later(() => verifyCheckpoint(cp, keys).then(signatureLines)))),
+      h('tr', {}, h('th', {}, 'Signatures'), h('td', {}, later(() => verifyCheckpoint(cp, keys).then((sigs) => signatureLines(dir, sigs))))),
       h('tr', {}, h('th', {}, 'Landmarks'), h('td', {}, later(landmarks)))),
     h('h2', {}, 'Entries'),
     tileUrl ? h('div', { class: 'bar' }, h('span', { class: 'dim' }, 'Tile'), h('a', { class: 'mono', href: tileUrl }, tileUrl)) : null,
@@ -404,7 +411,7 @@ async function settingsPage() {
   };
   const { keys } = await state.keys;
   return h('div', {},
-    h('p', {}, 'One item per line: ', h('code', {}, 'cosigners <url>'), ', ', h('code', {}, 'loglist <url>'), ', ', h('code', {}, 'cosigner <vkey>'), ', ',
+    h('p', {}, 'One item per line: ', h('code', {}, 'cosigners <url>'), ', ', h('code', {}, 'cosignerkeys <url>'), ', ', h('code', {}, 'loglist <url>'), ', ', h('code', {}, 'cosigner <vkey>'), ', ',
       h('code', {}, 'cacert <url>'), ', ', h('code', {}, 'ca <url>'), ', ', h('code', {}, 'log <url>'), ', ',
       h('code', {}, 'mirror <url>'), ', ', h('code', {}, 'home logs'), '. Log list lines may be pasted directly. Saved in this browser.'),
     input,
