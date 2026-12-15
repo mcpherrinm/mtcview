@@ -1,6 +1,7 @@
 // Configuration is line-oriented text, edited on the Settings page:
 //
 //   cosigners <url>   a list of issuers and mirrors (cosigners.json format)
+//   cosignerkeys <url>  PEM public keys for that list (cosigners.pem format)
 //   loglist <url>     a witness-network.org log list: log keys and origins
 //   cosigner <vkey>   a verifier key for a witness or mirror cosigner
 //   cacert <url>      a PEM Merkle Tree CA certificate, for its cosigner key
@@ -11,12 +12,12 @@
 //
 // Log list lines (vkey, origin, ...) may also be given inline. URLs may be
 // relative to the page, so "ca ." works when served from a CA's prefix.
-import { concat, hex, sha256, unb64, unhex } from './bytes.js';
+import { concat, eq, hex, sha256, unb64, unhex } from './bytes.js';
 import { caKey, oidName, parseCert } from './mtcert.js';
 import { fetchCheckpoint, get, keyId, logNumber, mirrorPath, parseLogList, parseVkey } from './tlog.js';
 
 export function parseConfig(text, base) {
-  const cfg = { directories: [], loglists: [], cacerts: [], cosigners: [], sources: [], inline: '', home: '', errors: [] };
+  const cfg = { directories: [], keyfiles: [], loglists: [], cacerts: [], cosigners: [], sources: [], inline: '', home: '', errors: [] };
   const url = (v) => new URL(v, base).href.replace(/\/+$/, '');
   for (const line of text.split('\n').map((l) => l.trim())) {
     if (!line || line.startsWith('#')) continue;
@@ -24,6 +25,7 @@ export function parseConfig(text, base) {
     const [k, v] = sp < 0 ? [line, ''] : [line.slice(0, sp), line.slice(sp + 1).trim()];
     try {
       if (k === 'cosigners') cfg.directories.push(url(v));
+      else if (k === 'cosignerkeys') cfg.keyfiles.push(url(v));
       else if (k === 'loglist') cfg.loglists.push(url(v));
       else if (k === 'cacert') cfg.cacerts.push(url(v));
       else if (k === 'cosigner') cfg.cosigners.push({ ...parseVkey(v), source: 'settings' });
@@ -60,6 +62,33 @@ export function parseCosigners(doc, source) {
 const ML_DSA_44_SPKI = unhex('30820532300b06096086480165030403110382052100');
 const spkiHash = async (key) => hex(await sha256(concat(ML_DSA_44_SPKI, key)));
 
+// The keys of a PEM file of SubjectPublicKeyInfos, in the format of
+// https://www.gstatic.com/mtcs/cosigners/v1/cosigners.pem, for the `entries`
+// of a cosigners list. A key belongs to the entry that gives its hash; keys
+// of other algorithms, and keys that no entry lists, are left out.
+export async function listedKeys(pem, entries, source) {
+  const keys = [];
+  for (const { label, der } of pemBlocks(pem)) {
+    const n = ML_DSA_44_SPKI.length;
+    if (label !== 'PUBLIC KEY' || der.length !== n + 1312 || !eq(der.subarray(0, n), ML_DSA_44_SPKI)) continue;
+    const hash = hex(await sha256(der));
+    for (const c of entries.filter((c) => c.id && c.keyHash === hash)) {
+      const [name, key] = [oidName(c.id), der.subarray(n)];
+      keys.push({ name, id: await keyId(name, 6, key), type: 6, key, source });
+    }
+  }
+  return keys;
+}
+
+// Who signs as `name`, if a cosigners list says: { name, url, kind }.
+export function cosignerInfo(dir, name) {
+  for (const [kind, list] of [['issuer', dir.issuers], ['mirror', dir.mirrors]]) {
+    const c = list.find((c) => c.id && oidName(c.id) === name);
+    if (c) return { name: c.name, url: c.url, kind };
+  }
+  return null;
+}
+
 // Fetches everything that says who exists: cosigners lists, log lists and CA
 // certificates. Returns { issuers, mirrors, logs, known, keys }, where known
 // is the log list entries and keys is every verification key.
@@ -67,6 +96,7 @@ async function loadDirectory(cfg, errors) {
   const known = parseLogList(cfg.inline, 'settings');
   const keys = [...cfg.cosigners];
   const listed = { issuers: [], mirrors: [] };
+  const keyfiles = [];
   await Promise.all([
     ...cfg.directories.map(async (u) => {
       try {
@@ -74,6 +104,9 @@ async function loadDirectory(cfg, errors) {
         listed.issuers.push(...d.issuers);
         listed.mirrors.push(...d.mirrors);
       } catch (e) { errors.push(e.message); }
+    }),
+    ...cfg.keyfiles.map(async (u) => {
+      try { keyfiles.push([await get(u, 'text'), u]); } catch (e) { errors.push(e.message); }
     }),
     ...cfg.loglists.map(async (u) => {
       try { known.push(...parseLogList(await get(u, 'text'), u)); } catch (e) { errors.push(e.message); }
@@ -88,6 +121,12 @@ async function loadDirectory(cfg, errors) {
     }),
   ]);
 
+  // Keys the settings give directly come first; a key file adds the rest.
+  for (const [pem, u] of keyfiles) {
+    for (const k of await listedKeys(pem, [...listed.issuers, ...listed.mirrors], u)) {
+      if (!keys.some((x) => x.name === k.name && x.type === 6 && eq(x.key, k.key))) keys.push(k);
+    }
+  }
   // Listed entries first, then any from the settings that are not listed.
   const merge = (list, kind) => {
     for (const { url } of cfg.sources.filter((s) => s.kind === kind)) {
