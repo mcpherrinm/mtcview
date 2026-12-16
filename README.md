@@ -58,5 +58,10 @@ yourself:
     python3 -m http.server     # then open http://localhost:8000/
     node --test
 
+`cli.js` prints certificates from a PEM or DER file in the layout of
+`openssl x509 -text`, the same text as the viewer's Text tab:
+
+    bun cli.js cert.pem
+
 Pull requests run the tests. Pushing to `main` runs them again and publishes to
 GitHub Pages.

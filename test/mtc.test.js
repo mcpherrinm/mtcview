@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { concat, eq, hex, sha256, uint } from '../js/bytes.js';
 import { parseConfig, pemBlocks } from '../js/config.js';
 import { certEntry, evalInclusionProof, leafHash, parseCert, parseEntry, validSubtree, verifyCert } from '../js/mtcert.js';
+import { certText } from '../js/text.js';
 import { parseCheckpoint, parseLogList, parseVkey, tilePath, verifyCheckpoint } from '../js/tlog.js';
 
 const fixture = (name, enc) => readFileSync(new URL(`fixtures/${name}`, import.meta.url), enc);
@@ -29,6 +30,49 @@ test('parses the demo certificate', () => {
   assert.deepEqual([doc.proof.start, doc.proof.end, doc.proof.hashes.length], [1, 2, 0]);
   assert.deepEqual(doc.proof.sigs.map((s) => s.taid), ['44947.6.2', '66252.128.0']);
   assert.equal(doc.proof.node.end, doc.buf.length);
+});
+
+test('renders the demo certificate as text', () => {
+  const lines = certText(demo()).split('\n');
+  assert.deepEqual(lines.slice(0, 14), [
+    'Certificate:',
+    '    Data:',
+    '        Version: 3 (0x2)',
+    '        Serial Number: 281474976710657 (0x1000000000001)',
+    '        Signature Algorithm: id-alg-mtcProof',
+    '        Issuer: trustAnchorID=44947.6.2',
+    '        Validity',
+    '            Not Before: Dec 11 19:20:13 2026 GMT',
+    '            Not After : Dec 18 11:20:12 2026 GMT',
+    '        Subject: ',
+    '        Subject Public Key Info:',
+    '            Public Key Algorithm: ML-DSA-44',
+    '                ML-DSA-44 Public-Key:',
+    '                pub:',
+  ]);
+  const at = lines.indexOf('        X509v3 extensions:');
+  assert.deepEqual(lines.slice(at + 1, at + 19), [
+    '            X509v3 Key Usage: critical',
+    '                Digital Signature',
+    '            X509v3 Extended Key Usage: ',
+    '                TLS Web Server Authentication',
+    '            X509v3 Basic Constraints: critical',
+    '                CA:FALSE',
+    '            X509v3 Authority Key Identifier: ',
+    '                82:DF:13:06:02',
+    '            Authority Information Access: ',
+    '                CA Issuers - URI:http://stg-44947.6.2.i.lencr.org/',
+    '            X509v3 Subject Alternative Name: critical',
+    '                DNS:mtc.certcat.dev',
+    '            X509v3 Certificate Policies: ',
+    '                Policy: 2.23.140.1.2.1',
+    '            X509v3 CRL Distribution Points: ',
+    '                Full Name:',
+    '                  URI:http://stg-44947.6.2.c.lencr.org/19.crl',
+    '    Signature Algorithm: id-alg-mtcProof',
+  ]);
+  assert.equal(lines[at + 19], '    Signature Value:');
+  assert.equal(lines[at + 20], '        00:00:00:00:00:00:00:01:00:00:00:00:00:02:00:00:00:12:');
 });
 
 test('certificate reconstructs its log entry', async () => {
