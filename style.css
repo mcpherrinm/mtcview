@@ -58,6 +58,9 @@ table.matrix { width: auto; }
 table.matrix td { white-space: nowrap; }
 table.matrix th { vertical-align: bottom; }
 table.matrix .stale { opacity: .45; }
+.spin { display: inline-block; width: 1ch; margin-left: .5ch; overflow: hidden; vertical-align: bottom; white-space: nowrap; font-family: var(--mono); }
+.spin::after { content: '|/-\\'; display: inline-block; animation: spin .6s steps(4) infinite; }
+@keyframes spin { to { transform: translateX(-4ch); } }
 table.matrix th.mirror { max-width: 7em; font-weight: normal; font-size: 11px; }
 @media (max-width: 1000px) {
   .panes { grid-template-columns: minmax(0, 1fr); }
