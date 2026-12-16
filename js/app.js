@@ -251,6 +251,8 @@ function logsPage() {
     return c?.error && !stale ? failedCell(c.error) : '';
   };
   const td = (stale, ...kids) => h('td', { class: stale ? 'stale' : null }, kids);
+  // Marks a value whose request is still outstanding.
+  const spinner = (stale) => (stale ? h('span', { class: 'spin', 'aria-hidden': 'true' }) : null);
 
   function draw() {
     const { rows, mirrors, errors } = model;
@@ -270,8 +272,8 @@ function logsPage() {
           td(r.stale, r.size != null ? h('a', { href: logLink(r.url) }, r.origin) : r.origin,
             r.name ? h('div', { class: 'unk' }, r.name) : null,
             r.url ? h('div', { class: 'unk' }, r.url) : null),
-          td(r.stale, cell(r, r.stale)),
-          shown.map((m) => td(m.stale, cell(m.cells[r.origin], m.stale, r.checkpoint?.size)))))),
+          td(r.stale, cell(r, r.stale), spinner(r.stale)),
+          shown.map((m) => td(m.stale, cell(m.cells[r.origin], m.stale, r.checkpoint?.size), spinner(m.stale)))))),
       model.loaded && !rows.length ? h('p', { class: 'unk' }, 'No logs found.') : null,
       waiting.length || !model.loaded ? h('p', { class: 'unk' }, `Waiting for ${model.loaded ? waiting.join(', ') : 'issuers'}…`) : null,
       empty.length ? [
