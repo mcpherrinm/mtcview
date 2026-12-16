@@ -33,6 +33,8 @@ table.list td { border-bottom: 1px solid var(--line); font-family: var(--mono); 
 .tabs button { border: 0; background: none; padding: .4em .8em; border-bottom: 2px solid transparent; cursor: pointer; color: inherit; }
 .tabs button.active { border-bottom-color: currentColor; font-weight: 600; }
 
+pre.text { font-family: var(--mono); font-size: 12px; margin: 0; overflow-x: auto; }
+
 .sel-info { font-family: var(--mono); font-size: 12px; color: var(--dim); margin-bottom: .5em; }
 .panes { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 1em; }
 .tree, .hex { font-family: var(--mono); font-size: 12px; max-height: calc(100vh - 14em); overflow: auto; border: 1px solid var(--line); padding: .4em; }

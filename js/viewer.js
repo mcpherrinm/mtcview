@@ -1,5 +1,6 @@
-// The document viewer: a summary tab, and a structure tab with the parsed
-// tree beside a hex dump. Selecting in one highlights the other.
+// The document viewer: a summary tab, a structure tab with the parsed tree
+// beside a hex dump (selecting in one highlights the other), and for
+// certificates a plain text tab.
 import { hex } from './bytes.js';
 
 export function h(tag, attrs = {}, ...kids) {
@@ -126,15 +127,18 @@ function structure(doc) {
   return h('div', {}, info, h('div', { class: 'panes' }, tree, dump));
 }
 
-export function viewer(doc, sections) {
+// text, if given, returns the document as plain text for a "Text" tab.
+export function viewer(doc, sections, text) {
   const sum = summary(sections);
   let struct = null;
+  let pre = null;
   const body = h('div', {}, sum);
   const tab = (label, show) => h('button', { onclick: (e) => {
     for (const b of e.target.parentNode.children) b.classList.toggle('active', b === e.target);
     body.replaceChildren(show());
   } }, label);
-  const tabs = h('div', { class: 'tabs' }, tab('Summary', () => sum), tab('Structure and bytes', () => (struct ??= structure(doc))));
+  const tabs = h('div', { class: 'tabs' }, tab('Summary', () => sum), tab('Structure and bytes', () => (struct ??= structure(doc))),
+    text ? tab('Text', () => (pre ??= h('pre', { class: 'text' }, text()))) : null);
   tabs.firstChild.classList.add('active');
   return h('div', {}, tabs, body);
 }

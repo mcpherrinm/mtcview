@@ -92,7 +92,7 @@ function extension(ext) {
   } catch {
     // fall through to hex
   }
-  return { oid, name: oidName(oid) ?? oid, critical, lines: lines ?? [short(content(value))] };
+  return { oid, name: oidName(oid) ?? oid, critical, decoded: !!lines, lines: lines ?? [short(content(value))] };
 }
 
 function publicKey(spki) {

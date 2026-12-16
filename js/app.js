@@ -3,6 +3,7 @@ import { cosignerInfo, load, pemBlocks } from './config.js';
 import { isoTime, raw } from './der.js';
 import { caKey, leafHash, parseCert, parseEntry, parseTbsEntry, verifyCert } from './mtcert.js';
 import { oidLabel } from './oids.js';
+import { certText } from './text.js';
 import { TILE_WIDTH, fetchCheckpoint, fetchEntries, fetchLeafHash, get, logNumber, mirrorPath, parseLandmarks, tilePath, verifyCheckpoint } from './tlog.js';
 import { errorView, h, later, status, viewer } from './viewer.js';
 
@@ -154,7 +155,7 @@ function certPage() {
       docs.length > 1 ? h('div', { class: 'bar' }, docs.map((d, j) =>
         h('button', { disabled: j === i, onclick: () => show(docs, j) }, `${j + 1}: ${docTitle(d)}`))) : null,
       h('h1', {}, docTitle(doc)),
-      viewer(doc, sections)));
+      viewer(doc, sections, doc.kind === 'cert' ? () => certText(doc) : null)));
   }
 
   async function view() {
