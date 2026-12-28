@@ -202,35 +202,40 @@ async function checkpointLogs(cp) {
   });
 }
 
-// One row per signature line: what it holds, and when the keys have loaded,
-// who signed and whether it verifies.
-function signatureRows(doc) {
+// A section per signature line: what it holds, and when the keys have
+// loaded, who signed and whether it verifies.
+function signatureSections(doc) {
   let checked;
   const check = () => (checked ??= state.keys.then(async (dir) => ({ dir, results: await verifyCheckpoint(doc.cp, dir.keys) })));
-  return doc.sigs.map((sig, i) => [sig.name, [
-    later(() => check().then(({ dir, results }) => {
+  return doc.sigs.map((sig, i) => ({ title: `Signature ${i + 1}`, rows: [
+    ['Key name', sig.name],
+    ['Signer', later(() => check().then(({ dir }) => {
       const c = cosignerInfo(dir, sig.name);
-      return [c ? h('span', { class: 'dim', title: c.url }, `${c.name} (${c.kind}) `) : null, status(results[i].status)].filter(Boolean);
-    })),
-    h('span', { class: 'unk' }, [`key ID ${sig.id}`, sig.kind, sig.time && isoTime(sig.time)].filter(Boolean).join(' · ')),
-  ]]);
+      return c ? `${c.name} (${c.kind}, ${c.url})` : h('span', { class: 'unk' }, 'not on the cosigners list');
+    }))],
+    ['Status', later(() => check().then(({ results }) => status(results[i].status)))],
+    ['Key ID', sig.id],
+    ['Type', sig.kind],
+    ...(sig.timestamp == null ? [] : [['Timestamp', `${sig.timestamp}${sig.timestamp ? ` (${isoTime(new Date(sig.timestamp * 1000))})` : ' (none)'}`]]),
+    ['Signature', h('details', {}, h('summary', {}, `${sig.signature.length} bytes`), hex(sig.signature))],
+  ] }));
 }
 
 function checkpointSections(doc, source) {
   const { cp } = doc;
+  const lines = cp.body.trimEnd().split('\n');
   return [
     { title: 'Checkpoint', rows: [
       ...(source ? [['Fetched from', h('a', { href: `${source}/checkpoint` }, `${source}/checkpoint`)]] : []),
       ['Origin', cp.origin],
       ['Tree size', String(cp.size)],
-      ['Root hash', hex(cp.hash)],
-      ...cp.extensions.map((e, i) => [`Extension ${i + 1}`, e]),
-    ] },
-    { title: `Signatures (${doc.sigs.length})`, rows: [
-      ...signatureRows(doc),
-      ...(doc.sigs.length ? [] : [['', h('span', { class: 'unk' }, 'none')]]),
+      ['Root hash', [lines[2], h('span', { class: 'unk' }, `hex ${hex(cp.hash)}`)]],
+      ...cp.extensions.map((e, i) => [`Extension line ${i + 1}`, e]),
+      ['Signed text', `${new TextEncoder().encode(cp.body).length} bytes, ${lines.length} lines`],
+      ['Signature lines', String(doc.sigs.length)],
       ...doc.junk.map((line) => ['Not a signature', status(`error: ${line.slice(0, 80)}`)]),
     ] },
+    ...signatureSections(doc),
     { title: 'Log', rows: [['Served by', later(() => checkpointLogs(cp))]] },
   ];
 }

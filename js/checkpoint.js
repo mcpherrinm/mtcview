@@ -21,7 +21,8 @@ function signatureKind(n) {
 }
 
 // Parses a checkpoint's text. Returns { cp, text, sigs, junk }: cp as from
-// parseCheckpoint; sigs, one per signature line, [{ name, id, kind, time }];
+// parseCheckpoint; sigs, one per signature line,
+// [{ name, id, kind, timestamp (seconds, or null if the type has none), signature }];
 // junk, the lines after the blank line that are not signatures.
 export function checkpointDoc(s) {
   const text = normalizeNote(s);
@@ -29,8 +30,8 @@ export function checkpointDoc(s) {
   // In the same order as cp.sigs, so they line up with verifyCheckpoint's results.
   const sigs = cp.sigs.map(({ name, id, sig }) => {
     const { kind, timed } = signatureKind(sig.length);
-    const t = timed ? uint(sig, 0, 8) : 0;
-    return { name, id, kind, time: t ? new Date(t * 1000) : null };
+    const timestamp = timed ? uint(sig, 0, 8) : null;
+    return { name, id, kind, timestamp, signature: timed ? sig.subarray(8) : sig };
   });
   const junk = text.slice(text.indexOf('\n\n') + 2).split('\n').filter((l) => l && !/^— (\S+) (\S+)$/.test(l));
   return { cp, text, sigs, junk };
