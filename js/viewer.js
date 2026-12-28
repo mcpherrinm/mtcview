@@ -43,14 +43,14 @@ export function errorView(err, retry) {
 export function later(make) {
   const slot = h('div', { class: 'unk' }, '…');
   const run = () => make().then(
-    (v) => { slot.className = ''; slot.replaceChildren(...[v].flat()); },
+    (v) => { slot.className = ''; slot.replaceChildren(...[v].flat(Infinity)); },
     (err) => { slot.className = ''; slot.replaceChildren(errorView(err, () => { slot.replaceChildren('…'); run(); })); });
   run();
   return slot;
 }
 
 // sections: [{ title, rows: [[label, value]] }]; a value is text, an element, or a list of them.
-function summary(sections) {
+export function summary(sections) {
   return h('div', {}, sections.filter((s) => s.rows.length).map((s) => h('section', {},
     h('h2', {}, s.title),
     h('table', { class: 'kv' }, s.rows.map(([k, v]) => h('tr', {},

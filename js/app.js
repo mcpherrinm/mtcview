@@ -1,19 +1,22 @@
 import { eq, hex, sha256, unb64, unhex } from './bytes.js';
+import { checkpointDoc } from './checkpoint.js';
 import { cosignerInfo, load, pemBlocks } from './config.js';
 import { isoTime, raw } from './der.js';
 import { caKey, leafHash, parseCert, parseEntry, parseTbsEntry, verifyCert } from './mtcert.js';
 import { oidLabel } from './oids.js';
 import { certText } from './text.js';
 import { TILE_WIDTH, fetchCheckpoint, fetchEntries, fetchLeafHash, get, logNumber, mirrorPath, parseLandmarks, tilePath, verifyCheckpoint } from './tlog.js';
-import { errorView, h, later, status, viewer } from './viewer.js';
+import { errorView, h, later, status, summary, viewer } from './viewer.js';
 
 const main = document.getElementById('main');
 const CONFIG_KEY = 'mtcview.config';
 const INPUT_KEY = 'mtcview.input';
+const CHECKPOINT_INPUT_KEY = 'mtcview.checkpoint';
 let defaultConfig = '';
 let state;
 
 const entryLink = (url, index) => `#log=${encodeURIComponent(url)}&entry=${index}`;
+const checkpointLink = (url) => `#checkpoint=${encodeURIComponent(url)}`;
 const logLink = (url, page) => `#log=${encodeURIComponent(url)}${page == null ? '' : `&page=${page}`}`;
 const configText = () => localStorage.getItem(CONFIG_KEY) ?? defaultConfig;
 const errorBox = (errors) => (errors.length ? h('div', { class: 'bad' }, errors.map((e) => h('div', {}, e))) : null);
@@ -180,6 +183,82 @@ function certPage() {
       h('button', { onclick: view }, 'View'),
       h('input', { type: 'file', onchange: open })),
     out);
+}
+
+// ---- Checkpoint page -----------------------------------------------------
+
+// Where else the checkpoint's log is served, and how this checkpoint compares
+// with what each place serves now.
+async function checkpointLogs(cp) {
+  const logs = await state.locate(cp.origin);
+  if (!logs.length) return h('span', { class: 'unk' }, 'log not found in the configured sources');
+  return logs.map((log) => {
+    const now = log.checkpoint;
+    const same = now.size === cp.size;
+    const note = same ? status(eq(now.hash, cp.hash) ? 'matches: same tree size and root hash' : 'differs: same tree size, different root hash')
+      : h('span', { class: 'unk' }, now.size > cp.size ? `now at tree size ${now.size} (${now.size - cp.size} ahead)` : `at tree size ${now.size} (${cp.size - now.size} behind)`);
+    return h('div', {}, h('a', { href: logLink(log.url), title: log.url }, log.name || log.url), ' ',
+      h('a', { href: checkpointLink(log.url) }, 'checkpoint'), ' ', note);
+  });
+}
+
+// One row per signature line: what it holds, and when the keys have loaded,
+// who signed and whether it verifies.
+function signatureRows(doc) {
+  let checked;
+  const check = () => (checked ??= state.keys.then(async (dir) => ({ dir, results: await verifyCheckpoint(doc.cp, dir.keys) })));
+  return doc.sigs.map((sig, i) => [sig.name, [
+    later(() => check().then(({ dir, results }) => {
+      const c = cosignerInfo(dir, sig.name);
+      return [c ? h('span', { class: 'dim', title: c.url }, `${c.name} (${c.kind}) `) : null, status(results[i].status)].filter(Boolean);
+    })),
+    h('span', { class: 'unk' }, [`key ID ${sig.id}`, sig.kind, sig.time && isoTime(sig.time)].filter(Boolean).join(' · ')),
+  ]]);
+}
+
+function checkpointSections(doc, source) {
+  const { cp } = doc;
+  return [
+    { title: 'Checkpoint', rows: [
+      ...(source ? [['Fetched from', h('a', { href: `${source}/checkpoint` }, `${source}/checkpoint`)]] : []),
+      ['Origin', cp.origin],
+      ['Tree size', String(cp.size)],
+      ['Root hash', hex(cp.hash)],
+      ...cp.extensions.map((e, i) => [`Extension ${i + 1}`, e]),
+    ] },
+    { title: `Signatures (${doc.sigs.length})`, rows: [
+      ...signatureRows(doc),
+      ...(doc.sigs.length ? [] : [['', h('span', { class: 'unk' }, 'none')]]),
+      ...doc.junk.map((line) => ['Not a signature', status(`error: ${line.slice(0, 80)}`)]),
+    ] },
+    { title: 'Log', rows: [['Served by', later(() => checkpointLogs(cp))]] },
+  ];
+}
+
+// Shows a pasted checkpoint, or with `source` (a log's prefix URL) the one
+// that log serves now, which can then be edited like a pasted one.
+async function checkpointPage(source) {
+  const out = h('div');
+  const input = h('textarea', { rows: 6, spellcheck: 'false', placeholder: 'Paste a checkpoint: origin, tree size, root hash, a blank line, and signature lines' });
+  input.value = source ? await get(`${source}/checkpoint`, 'text') : sessionStorage.getItem(CHECKPOINT_INPUT_KEY) ?? '';
+  let from = source;
+
+  function view(save) {
+    if (save) {
+      sessionStorage.setItem(CHECKPOINT_INPUT_KEY, input.value);
+      from = null; // an edited checkpoint is no longer the one fetched
+    }
+    if (!input.value.trim()) { out.replaceChildren(); return; }
+    try {
+      const doc = checkpointDoc(input.value);
+      out.replaceChildren(h('h1', {}, `${doc.cp.origin} at tree size ${doc.cp.size}`), summary(checkpointSections(doc, from)));
+    } catch (e) {
+      out.replaceChildren(h('p', { class: 'bad' }, `Could not parse: ${e.message}`));
+    }
+  }
+
+  view(false);
+  return h('div', {}, input, h('div', { class: 'bar' }, h('button', { onclick: () => view(true) }, 'View')), out);
 }
 
 // ---- Log pages -----------------------------------------------------------
@@ -364,7 +443,7 @@ async function logPage(url, params) {
     h('h1', {}, cp.origin),
     h('table', { class: 'kv' },
       h('tr', {}, h('th', {}, 'URL'), h('td', {}, url)),
-      h('tr', {}, h('th', {}, 'Tree size'), h('td', {}, String(cp.size))),
+      h('tr', {}, h('th', {}, 'Tree size'), h('td', {}, String(cp.size), ' ', h('a', { href: checkpointLink(url) }, 'view checkpoint'))),
       h('tr', {}, h('th', {}, 'Root hash'), h('td', {}, hex(cp.hash))),
       h('tr', {}, h('th', {}, 'Signatures'), h('td', {}, later(() => verifyCheckpoint(cp, keys).then((sigs) => signatureLines(dir, sigs))))),
       h('tr', {}, h('th', {}, 'Landmarks'), h('td', {}, later(landmarks)))),
@@ -441,6 +520,7 @@ async function render() {
     if (p.has('log')) page = p.has('entry') ? await entryPage(p.get('log'), Number(p.get('entry'))) : await logPage(p.get('log'), p);
     else if (p.has('logs') || (!location.hash.slice(1) && state.cfg.home === 'logs')) page = logsPage();
     else if (p.has('settings')) page = await settingsPage();
+    else if (p.has('checkpoint')) page = await checkpointPage(p.get('checkpoint') || null);
     else page = certPage();
   } catch (e) {
     page = h('p', {}, errorView(e, render));
