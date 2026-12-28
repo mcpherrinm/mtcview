@@ -215,3 +215,19 @@ test('cosigners list', async () => {
   assert.deepEqual(cosignerInfo(dir, key.name), { name: mirror.name, url: mirror.url, kind: 'mirror' });
   assert.equal(cosignerInfo(dir, 'oid/1.3.6.1.4.1.1'), null);
 });
+
+test('checkpoint documents', async () => {
+  const { checkpointDoc, normalizeNote } = await import('../js/checkpoint.js');
+  const text = fixture('checkpoint.txt', 'utf8');
+  const doc = checkpointDoc(text);
+  assert.deepEqual([doc.cp.origin, doc.cp.size], ['oid/1.3.6.1.4.1.44947.6.2.0.1', 3]);
+  assert.equal(doc.sigs.length, 1);
+  const [sig] = doc.sigs;
+  assert.deepEqual([sig.name, sig.id, sig.kind], ['oid/1.3.6.1.4.1.44947.6.2', parseCheckpoint(text).sigs[0].id, 'ML-DSA-44 subtree cosignature']);
+  assert.equal(sig.time.toISOString(), '2026-12-11T20:19:53.000Z');
+  assert.deepEqual(doc.junk, []);
+  assert.deepEqual(checkpointDoc(`${text}stray line\n`).junk, ['stray line']);
+  // Pasted text may lose its last newline or gain CRs.
+  assert.equal(normalizeNote(text.trimEnd().replace(/\n/g, '\r\n')), text);
+  assert.throws(() => checkpointDoc('just a line'), /not a signed note/);
+});
